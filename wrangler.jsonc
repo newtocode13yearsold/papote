@@ -22,7 +22,12 @@
   // (ex. "papote@mondomaine.fr"). Vide = la fonction est coupée.
   "send_email": [{ "name": "EMAIL" }],
   "vars": {
-    "MAIL_FROM": ""
+    "MAIL_FROM": "",
+    // Les comptes de l'ancienne version (Firebase) marchent encore : à la première connexion,
+    // le mot de passe est vérifié chez Firebase et le compte est recréé ici (même pseudo).
+    // Clé publique (pas un secret), la même que dans public/api.js.
+    "FIREBASE_API_KEY": "AIzaSyChq3Bf8gGbI5cXG0QYyvM8wcuS2rz8Mw0",
+    "FIREBASE_PROJECT": "chat-amis-tl26"
   },
   // Les GIF : ajoute une clé GIPHY gratuite avec  npx wrangler secret put GIPHY_KEY
   "migrations": [

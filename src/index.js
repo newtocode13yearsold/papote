@@ -423,6 +423,56 @@ export class Papote extends DurableObject {
     return { uid: u.uid, username: u.username, ...(await this.newSession(u.uid)) };
   }
 
+  // Compte de l'ancienne version (Firebase) : le navigateur a vérifié le mot de passe auprès de
+  // Firebase et nous donne la preuve (idToken). On la fait confirmer par Google, puis on recrée
+  // le compte ici avec le même pseudo. Le mot de passe, lui, n'arrive jamais jusqu'ici.
+  async migrate({ idToken, email, key, ip, origin }) {
+    const apiKey = this.env.FIREBASE_API_KEY;
+    const project = this.env.FIREBASE_PROJECT;
+    email = String(email || '').trim().toLowerCase();
+    if (!apiKey || !project || !EMAIL_RE.test(email) || !KEY_RE.test(String(key))) return { error: 'bad-credentials' };
+    if (typeof idToken !== 'string' || idToken.length < 20 || idToken.length > 5000) return { error: 'bad-credentials' };
+    if (!this.hit(`migrate-ip:${ip}`, 30, HOUR)) return { error: 'too-many' };
+    let fb = null;
+    try {
+      const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(apiKey)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Referer: `${origin}/` },
+        body: JSON.stringify({ idToken }),
+      });
+      if (r.ok) fb = (await r.json()).users?.[0] || null;
+    } catch (err) { console.error('firebase', err); }
+    if (!fb || fb.disabled || String(fb.email || '').toLowerCase() !== email || !/^[A-Za-z0-9]{1,128}$/.test(fb.localId || '')) {
+      return { error: 'bad-credentials' };
+    }
+    // Le pseudo de l'ancienne version
+    let wanted = '';
+    try {
+      const d = await fetch(`https://firestore.googleapis.com/v1/projects/${project}/databases/(default)/documents/users/${fb.localId}`, {
+        headers: { Authorization: `Bearer ${idToken}` },
+      });
+      if (d.ok) wanted = (await d.json()).fields?.username?.stringValue || '';
+    } catch (err) { console.error('firestore', err); }
+    const salt = randomId(16);
+    const hash = await pwHash(salt, key);
+    // À partir d'ici, plus d'attente
+    // Déjà un compte ici avec cet email (et un autre mot de passe) : on ne touche à rien
+    if (this.one('SELECT 1 AS x FROM users WHERE email = ?', email)) return { error: 'bad-credentials' };
+    let base = USERNAME_RE.test(wanted) ? wanted : email.split('@')[0].replace(/[^A-Za-z0-9_.]/g, '').slice(0, 16);
+    if (base.length < 3) base = (base + 'ami').slice(0, 3);
+    let username = base;
+    for (let i = 2; this.one('SELECT 1 AS x FROM users WHERE username_lower = ?', username.toLowerCase()); i++) {
+      username = `${base.slice(0, 19 - String(i).length)}_${i}`;
+    }
+    const uid = randomId(20);
+    this.sql.exec(
+      'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      uid, email, username, username.toLowerCase(), salt, hash, Date.now(),
+    );
+    this.sendAll({ t: 'person', person: { uid, username, avatar: null } });
+    return { uid, username, ...(await this.newSession(uid)) };
+  }
+
   logout(sid) {
     this.sql.exec('DELETE FROM sessions WHERE sid = ?', sid);
     this.sql.exec('DELETE FROM push_subs WHERE sid = ?', sid);
@@ -1185,6 +1235,14 @@ async function route(request, env, url) {
     const r = path === '/api/signup'
       ? await main.signup({ email: body.email, username: body.username, key: body.key, ip })
       : await main.login({ email: body.email, key: body.key, ip });
+    if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
+    return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
+  }
+
+  // Se connecter avec un compte de l'ancienne version (Firebase)
+  if (path === '/api/migrate' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await main.migrate({ idToken: body.idToken, email: body.email, key: body.key, ip, origin: url.origin });
     if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
     return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
   }

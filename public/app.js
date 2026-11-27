@@ -161,7 +161,15 @@ $('loginForm').addEventListener('submit', async (e) => {
   btn.disabled = true;
   setMsg($('authMsg'), '');
   try {
-    await api.login(f.email.value.trim(), f.password.value);
+    const email = f.email.value.trim();
+    try {
+      await api.login(email, f.password.value);
+    } catch (err) {
+      if (err.code !== 'bad-credentials') throw err;
+      // Peut-être un compte de l'ancienne version de Papote : on le reprend
+      const r = await api.migrate(email, f.password.value);
+      toast(`Bon retour ${r.username} ! Ton compte de l’ancienne version marche ici aussi ✓`);
+    }
     startSession();
   } catch (err) {
     setMsg($('authMsg'), friendlyError(err));

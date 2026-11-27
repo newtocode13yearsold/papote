@@ -19,6 +19,10 @@ async function passwordKey(email, password) {
   return [...new Uint8Array(bits)].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
+// L'ancienne version de Papote (Firebase) : sert seulement à reprendre les anciens comptes.
+// Cette clé est publique (elle était déjà dans l'ancien site).
+const FIREBASE_KEY = 'AIzaSyChq3Bf8gGbI5cXG0QYyvM8wcuS2rz8Mw0';
+
 async function post(path, body) {
   let r;
   try {
@@ -159,6 +163,23 @@ export const api = {
   },
   async login(email, password) {
     return post('/api/login', { email, key: await passwordKey(email, password) });
+  },
+  // Compte de l'ancienne version : Firebase vérifie le mot de passe et nous donne une preuve,
+  // que le serveur fait confirmer avant de recréer le compte (même pseudo)
+  async migrate(email, password) {
+    let r;
+    try {
+      r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${FIREBASE_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email, password, returnSecureToken: true }),
+      });
+    } catch { throw new ApiError('bad-credentials'); }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.idToken) {
+      throw new ApiError(String(d.error?.message || '').startsWith('TOO_MANY_ATTEMPTS') ? 'too-many' : 'bad-credentials');
+    }
+    return post('/api/migrate', { idToken: d.idToken, email, key: await passwordKey(email, password) });
   },
   // Mot de passe oublié : le serveur envoie un lien par email
   async forgot(email) {
