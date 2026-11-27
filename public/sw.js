@@ -1,7 +1,7 @@
 // Service worker de Papote :
 // - permet d'installer Papote comme une application (et de l'ouvrir même sans réseau)
 // - affiche les notifications (obligatoire sur téléphone Android) et ouvre la bonne conversation au clic.
-const CACHE = 'papote-v2';
+const CACHE = 'papote-v3';
 const SHELL = [
   './', 'style.css', 'app.js', 'api.js', 'theme-boot.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -47,6 +47,25 @@ self.addEventListener('fetch', (e) => {
   })());
 });
 
+// Notification push envoyée par le serveur (même quand Papote est fermé)
+self.addEventListener('push', (e) => {
+  let d = {};
+  try { d = e.data ? e.data.json() : {}; } catch {}
+  e.waitUntil((async () => {
+    // Papote déjà à l'écran : pas besoin de notification
+    const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+    if (wins.some((c) => c.visibilityState === 'visible' && c.focused)) return;
+    await self.registration.showNotification(d.title || 'Papote', {
+      body: d.body || 'Nouveau message',
+      tag: d.tag || 'papote',
+      renotify: true,
+      data: { chatId: d.chatId || null },
+      icon: 'icons/icon-192.png',
+      badge: 'icons/icon-192.png',
+    });
+  })());
+});
+
 self.addEventListener('notificationclick', (e) => {
   e.notification.close();
   const chatId = e.notification.data?.chatId;
@@ -57,7 +76,7 @@ self.addEventListener('notificationclick', (e) => {
       await win.focus();
       if (chatId) win.postMessage({ openChat: chatId });
     } else {
-      await self.clients.openWindow('./');
+      await self.clients.openWindow(chatId ? `./#chat=${encodeURIComponent(chatId)}` : './');
     }
   })());
 });

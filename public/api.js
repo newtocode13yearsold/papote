@@ -160,6 +160,31 @@ export const api = {
   async login(email, password) {
     return post('/api/login', { email, key: await passwordKey(email, password) });
   },
+  // Mot de passe oublié : le serveur envoie un lien par email
+  async forgot(email) {
+    return post('/api/forgot', { email });
+  },
+  async reset(token, email, password) {
+    return post('/api/reset', { token, email, key: await passwordKey(email, password) });
+  },
+  // Photo de profil (déjà réduite) -> { avatar }
+  async uploadAvatar(blob) {
+    let r;
+    try {
+      r = await fetch('/api/avatar', { method: 'POST', body: blob, headers: { 'Content-Type': blob.type }, credentials: 'same-origin' });
+    } catch { throw new ApiError('network'); }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(data.error || 'server');
+    return data;
+  },
+  // Chercher des GIF -> [{ url, w, h, title }]
+  async gifs(q) {
+    let r;
+    try { r = await fetch('/api/gif?' + new URLSearchParams({ q }), { credentials: 'same-origin' }); } catch { throw new ApiError('network'); }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(data.error || 'server');
+    return data.gifs || [];
+  },
   async logout() {
     stop();
     try { await post('/api/logout', {}); } catch {}

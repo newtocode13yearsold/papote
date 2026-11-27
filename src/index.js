@@ -16,6 +16,7 @@ const GROUP_MAX = 20;
 const MAX_UPLOAD = 15 * 1024 * 1024;     // 15 Mo par fichier
 const CHUNK = 1024 * 1024;               // les fichiers sont rangés en morceaux de 1 Mo
 const PAGE = 50;                          // messages chargés à la fois
+const AVATAR_MAX = 300 * 1024;            // photo de profil : 300 Ko max
 const MIN = 60 * 1000;
 const HOUR = 60 * MIN;
 const DAY = 24 * HOUR;
@@ -67,7 +68,17 @@ function sameString(a, b) {
 function cut(text, n) {
   return text.length > n ? text.slice(0, n) + '…' : text;
 }
+function concat(...parts) {
+  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let i = 0;
+  for (const p of parts) { out.set(p, i); i += p.length; }
+  return out;
+}
+async function sha256(text) {
+  return b64url(await crypto.subtle.digest('SHA-256', enc.encode(text)));
+}
 function fileLabel(kind, type, name) {
+  if (kind === 'voice') return '🎤 Message vocal';
   if (kind === 'image' || type.startsWith('image/')) return '📷 Photo';
   if (type.startsWith('video/')) return '🎬 Vidéo';
   if (type.startsWith('audio/')) return '🎵 Audio';
@@ -80,6 +91,37 @@ class Refuse extends Error {
 }
 function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
 
+// ---------- Notifications "Web Push" (même quand Papote est fermé) ----------
+// Le message est chiffré pour le téléphone/ordi qui le reçoit (RFC 8291), puis envoyé au
+// service de notifications du navigateur (Google, Mozilla, Apple, Microsoft).
+const PUSH_HOSTS = /^https:\/\/(fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|push\.services\.mozilla\.com|[a-z0-9.-]+\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)\//;
+
+async function hkdf(salt, ikm, info, len) {
+  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
+  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, len * 8));
+}
+
+async function encryptPush(p256dh, authSecret, text) {
+  const uaPub = unb64url(p256dh);
+  const auth = unb64url(authSecret);
+  const uaKey = await crypto.subtle.importKey('raw', uaPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+  const local = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', local.publicKey));
+  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, local.privateKey, 256));
+  const ikm = await hkdf(auth, shared, concat(enc.encode('WebPush: info\0'), uaPub, asPub), 32);
+  const salt = crypto.getRandomValues(new Uint8Array(16));
+  const cek = await hkdf(salt, ikm, enc.encode('Content-Encoding: aes128gcm\0'), 16);
+  const nonce = await hkdf(salt, ikm, enc.encode('Content-Encoding: nonce\0'), 12);
+  const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, concat(enc.encode(text), new Uint8Array([2]))));
+  const head = new Uint8Array(21 + asPub.length);
+  head.set(salt, 0);
+  new DataView(head.buffer).setUint32(16, 4096);
+  head[20] = asPub.length;
+  head.set(asPub, 21);
+  return concat(head, data);
+}
+
 // =====================================================================
 // Papote : le cerveau
 // =====================================================================
@@ -88,7 +130,9 @@ export class Papote extends DurableObject {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.key = null; // clé pour signer les sessions (gardée en mémoire)
-    ctx.blockConcurrencyWhile(async () => this.migrate());
+    this.vapid = null; // clés pour les notifications push
+    this.origin = null; // l'adresse du site (pour les liens dans les emails et les notifications)
+    ctx.blockConcurrencyWhile(async () => { this.migrate(); await this.loadVapid(); });
     // "ping" -> "pong" sans réveiller l'objet (gratuit) : garde la connexion en vie
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
@@ -159,6 +203,149 @@ export class Papote extends DurableObject {
     )`);
     s.exec(`CREATE INDEX IF NOT EXISTS blobs_chat ON blobs(chat_id)`);
     s.exec(`CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, reset_at INTEGER NOT NULL)`);
+    // Nouveautés : messages modifiés / supprimés, GIF, photo de profil, conversations épinglées
+    this.addColumn('messages', 'edited_at', 'INTEGER');
+    this.addColumn('messages', 'deleted', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('messages', 'gif', 'TEXT');
+    this.addColumn('users', 'avatar', 'TEXT');
+    this.addColumn('users', 'pins', 'TEXT');
+    // Les appareils qui reçoivent les notifications push
+    s.exec(`CREATE TABLE IF NOT EXISTS push_subs (
+      endpoint TEXT PRIMARY KEY, uid TEXT NOT NULL, sid TEXT NOT NULL,
+      p256dh TEXT NOT NULL, auth TEXT NOT NULL, created_at INTEGER NOT NULL
+    )`);
+    s.exec(`CREATE INDEX IF NOT EXISTS push_uid ON push_subs(uid)`);
+    // "Mot de passe oublié" : un lien valable 1 heure
+    s.exec(`CREATE TABLE IF NOT EXISTS resets (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, exp INTEGER NOT NULL)`);
+  }
+
+  addColumn(table, col, def) {
+    const cols = this.all(`SELECT name FROM pragma_table_info('${table}')`).map((r) => r.name);
+    if (!cols.includes(col)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
+  }
+
+  // ---------- Clés des notifications push (créées une seule fois) ----------
+  async loadVapid() {
+    let row = this.one(`SELECT value FROM meta WHERE key = 'vapid'`);
+    if (!row) {
+      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
+      const value = JSON.stringify({
+        priv: await crypto.subtle.exportKey('jwk', kp.privateKey),
+        pub: b64url(await crypto.subtle.exportKey('raw', kp.publicKey)),
+      });
+      this.sql.exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('vapid', ?)`, value);
+      row = this.one(`SELECT value FROM meta WHERE key = 'vapid'`);
+    }
+    const v = JSON.parse(row.value);
+    this.vapid = {
+      pub: v.pub,
+      priv: await crypto.subtle.importKey('jwk', v.priv, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']),
+    };
+    this.origin = this.one(`SELECT value FROM meta WHERE key = 'origin'`)?.value || null;
+  }
+
+  rememberOrigin(origin) {
+    if (!origin || origin === this.origin) return;
+    this.origin = origin;
+    this.sql.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('origin', ?)`, origin);
+  }
+
+  async vapidHeader(endpoint) {
+    const aud = new URL(endpoint).origin;
+    const sub = this.env.MAIL_FROM ? `mailto:${this.env.MAIL_FROM}` : (this.origin || 'https://papote.workers.dev');
+    const head = b64url(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
+    const body = b64url(enc.encode(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub })));
+    const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.vapid.priv, enc.encode(`${head}.${body}`));
+    return `vapid t=${head}.${body}.${b64url(sig)}, k=${this.vapid.pub}`;
+  }
+
+  // Prévient par notification push ceux qui n'ont pas Papote sous les yeux
+  notify(uids, data) {
+    const away = [...new Set(uids)].filter((u) => !this.hasVisibleTab(u));
+    if (!away.length) return;
+    const subs = this.all(`SELECT * FROM push_subs WHERE uid IN (${away.map(() => '?').join(',')})`, ...away);
+    for (const s of subs) this.sendPush(s, data).catch((err) => console.error('push', err));
+  }
+  async sendPush(s, data) {
+    const body = await encryptPush(s.p256dh, s.auth, JSON.stringify(data));
+    const r = await fetch(s.endpoint, {
+      method: 'POST',
+      headers: {
+        TTL: '86400',
+        Urgency: 'high',
+        'Content-Encoding': 'aes128gcm',
+        'Content-Type': 'application/octet-stream',
+        Authorization: await this.vapidHeader(s.endpoint),
+      },
+      body,
+    });
+    // L'appareil ne veut plus de notifications (désinstallé, autorisation retirée...)
+    if (r.status === 404 || r.status === 410) this.sql.exec('DELETE FROM push_subs WHERE endpoint = ?', s.endpoint);
+    else if (!r.ok) console.warn('push refusé', r.status, await r.text().catch(() => ''));
+  }
+  hasVisibleTab(uid) {
+    return this.ctx.getWebSockets(uid).some((ws) => ws.readyState === 1 && !ws.deserializeAttachment()?.hidden);
+  }
+
+  // ---------- Mot de passe oublié ----------
+  async forgot({ email, ip, origin }) {
+    if (!this.env.EMAIL || !this.env.MAIL_FROM) return { error: 'no-email' };
+    email = String(email || '').trim().toLowerCase();
+    if (!EMAIL_RE.test(email)) return { error: 'invalid-email' };
+    if (!this.hit(`forgot-ip:${ip}`, 10, HOUR) || !this.hit(`forgot:${email}`, 3, HOUR)) return { error: 'too-many' };
+    const u = this.one('SELECT uid, username FROM users WHERE email = ?', email);
+    if (!u) return { ok: true }; // on ne dit pas si le compte existe
+    const token = randomId(32);
+    const hash = await sha256(token);
+    this.sql.exec('DELETE FROM resets WHERE uid = ? OR exp < ?', u.uid, Date.now());
+    this.sql.exec('INSERT INTO resets (token_hash, uid, exp) VALUES (?, ?, ?)', hash, u.uid, Date.now() + HOUR);
+    const link = `${origin}/#reset=${token}`;
+    try {
+      await this.env.EMAIL.send({
+        to: email,
+        from: { email: this.env.MAIL_FROM, name: 'Papote' },
+        subject: 'Changer ton mot de passe Papote',
+        text: `Salut ${u.username} !\n\nPour choisir un nouveau mot de passe, ouvre ce lien (valable 1 heure) :\n${link}\n\nSi tu n'as rien demandé, ignore cet email : ton mot de passe ne change pas.`,
+        html: `<p>Salut <b>${u.username}</b> !</p><p>Pour choisir un nouveau mot de passe, clique ici (valable 1 heure) :</p>`
+          + `<p><a href="${link}" style="display:inline-block;padding:12px 18px;background:#6d4aff;color:#fff;border-radius:10px;text-decoration:none;font-weight:bold">Changer mon mot de passe</a></p>`
+          + `<p style="color:#666">Si tu n'as rien demandé, ignore cet email : ton mot de passe ne change pas.</p>`,
+      });
+    } catch (err) {
+      console.error('email', err?.code, err?.message);
+      return { error: 'email-failed' };
+    }
+    return { ok: true };
+  }
+
+  async resetPassword({ token, email, key }) {
+    email = String(email || '').trim().toLowerCase();
+    if (typeof token !== 'string' || !/^[A-Za-z0-9]{32}$/.test(token) || !KEY_RE.test(String(key))) return { error: 'bad-reset' };
+    const hash = await sha256(token);
+    const salt = randomId(16);
+    const pw = await pwHash(salt, key);
+    const r = this.one('SELECT uid, exp FROM resets WHERE token_hash = ?', hash);
+    if (!r || r.exp < Date.now()) return { error: 'bad-reset' };
+    const u = this.one('SELECT uid, username, email FROM users WHERE uid = ?', r.uid);
+    if (!u || u.email !== email) return { error: 'bad-reset-email' };
+    this.sql.exec('UPDATE users SET pw_salt = ?, pw_hash = ? WHERE uid = ?', salt, pw, u.uid);
+    this.sql.exec('DELETE FROM resets WHERE uid = ?', u.uid);
+    // Déconnecté partout (au cas où quelqu'un d'autre utilisait le compte)
+    this.sql.exec('DELETE FROM sessions WHERE uid = ?', u.uid);
+    this.sql.exec('DELETE FROM push_subs WHERE uid = ?', u.uid);
+    for (const ws of this.ctx.getWebSockets(u.uid)) { try { ws.close(4001, 'logged-out'); } catch {} }
+    return { uid: u.uid, username: u.username, ...(await this.newSession(u.uid)) };
+  }
+
+  // ---------- Photo de profil ----------
+  setAvatar(uid) {
+    const ver = randomId(8);
+    this.sql.exec('UPDATE users SET avatar = ? WHERE uid = ?', ver, uid);
+    this.sendPerson(uid);
+    return { avatar: ver };
+  }
+  sendPerson(uid) {
+    const u = this.one('SELECT uid, username, avatar FROM users WHERE uid = ?', uid);
+    if (u) this.sendAll({ t: 'person', person: u });
   }
 
   // ---------- Requêtes SQL ----------
@@ -221,7 +408,7 @@ export class Papote extends DurableObject {
       'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       uid, email, username, username.toLowerCase(), salt, hash, Date.now(),
     );
-    this.sendAll({ t: 'person', person: { uid, username } });
+    this.sendAll({ t: 'person', person: { uid, username, avatar: null } });
     return { uid, username, ...(await this.newSession(uid)) };
   }
 
@@ -238,6 +425,7 @@ export class Papote extends DurableObject {
 
   logout(sid) {
     this.sql.exec('DELETE FROM sessions WHERE sid = ?', sid);
+    this.sql.exec('DELETE FROM push_subs WHERE sid = ?', sid);
     for (const ws of this.ctx.getWebSockets()) {
       if (ws.deserializeAttachment()?.sid === sid) {
         try { ws.close(4001, 'logged-out'); } catch {}
@@ -251,7 +439,7 @@ export class Papote extends DurableObject {
     const chat = this.chatRow(chatId);
     if (!chat || !chat.accepted || !this.isMember(chatId, uid)) return { error: 'refused' };
     if (!this.hit(`upload:${uid}`, 300, DAY)) return { error: 'too-many' };
-    const kind = meta.kind === 'image' ? 'image' : 'file';
+    const kind = ['image', 'voice'].includes(meta.kind) ? meta.kind : 'file';
     let type = String(meta.type || '').toLowerCase();
     if (!/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/.test(type) || type.length > 100) type = 'application/octet-stream';
     const name = String(meta.name || 'fichier').slice(0, 200) || 'fichier';
@@ -259,6 +447,11 @@ export class Papote extends DurableObject {
     if (!Number.isInteger(size) || size <= 0 || size > MAX_UPLOAD) return { error: 'too-big' };
     let w = null;
     let h = null;
+    if (kind === 'voice') {
+      // Message vocal : w = sa durée en secondes
+      w = Math.round(Number(meta.w));
+      if (!type.startsWith('audio/') || !Number.isInteger(w) || w < 0 || w > 600) return { error: 'invalid' };
+    }
     if (kind === 'image') {
       w = Number(meta.w); h = Number(meta.h);
       if (!IMAGE_TYPES.includes(type) || !Number.isInteger(w) || !Number.isInteger(h)
@@ -286,8 +479,9 @@ export class Papote extends DurableObject {
       server.close(4001, 'logged-out'); // session finie (déconnecté ailleurs)
       return new Response(null, { status: 101, webSocket: client });
     }
+    this.rememberOrigin(new URL(request.url).origin);
     const wasOnline = this.isOnline(uid, server);
-    server.serializeAttachment({ uid, sid, away: false });
+    server.serializeAttachment({ uid, sid, away: false, hidden: false });
     server.send(JSON.stringify({ t: 'ready', ...this.stateFor(uid) }));
     if (!wasOnline) this.sendStatus(uid);
     return new Response(null, { status: 101, webSocket: client });
@@ -422,18 +616,39 @@ export class Papote extends DurableObject {
   }
 
   stateFor(uid) {
-    const u = this.one('SELECT uid, username, prefs FROM users WHERE uid = ?', uid);
+    const u = this.one('SELECT uid, username, prefs, avatar, pins FROM users WHERE uid = ?', uid);
     let prefs = null;
     try { prefs = u.prefs ? JSON.parse(u.prefs) : null; } catch {}
     const status = {};
     for (const other of this.contacts(uid)) status[other] = this.statusOf(other);
     return {
       now: Date.now(),
-      me: { uid: u.uid, username: u.username, prefs },
+      me: { uid: u.uid, username: u.username, prefs, avatar: u.avatar || null },
+      pins: this.pinsOf(uid),
       chats: this.chatsFor(uid),
-      people: this.all('SELECT uid, username FROM users WHERE uid != ? ORDER BY username_lower LIMIT 2000', uid),
+      people: this.all('SELECT uid, username, avatar FROM users WHERE uid != ? ORDER BY username_lower LIMIT 2000', uid),
       status,
+      pushKey: this.vapid?.pub || null,
+      gifs: !!this.env.GIPHY_KEY,
     };
+  }
+
+  pinsOf(uid) {
+    const row = this.one('SELECT pins FROM users WHERE uid = ?', uid);
+    try { const p = JSON.parse(row?.pins || '[]'); return Array.isArray(p) ? p : []; } catch { return []; }
+  }
+
+  // Le dernier message (encore là) d'une conversation, pour l'aperçu dans la liste
+  refreshLast(chatId) {
+    const r = this.one(this.msgSelect('m.chat_id = ? ORDER BY m.seq DESC LIMIT 1'), chatId);
+    let text = '';
+    if (r) {
+      if (r.deleted) text = '🚫 Message supprimé';
+      else if (r.gif) text = 'GIF';
+      else if (r.blob_id) text = fileLabel(r.kind, r.type, r.name);
+      else text = cut(r.text, 80);
+    }
+    this.sql.exec('UPDATE chats SET last_text = ? WHERE id = ?', text, chatId);
   }
 
   deleteChat(chatId) {
@@ -466,9 +681,13 @@ export class Papote extends DurableObject {
     }
     return rows.map((r) => {
       const m = { id: r.id, from: r.from_uid, text: r.text, at: r.at };
+      if (r.deleted) { m.deleted = true; return m; }
+      if (r.edited_at) m.edited = r.edited_at;
+      if (r.gif) { try { m.gif = JSON.parse(r.gif); } catch {} }
       if (r.blob_id) {
         const url = `/api/blob/${r.chat_id}/${r.blob_id}`;
         if (r.kind === 'image') m.image = { url, w: r.w, h: r.h, name: r.name };
+        else if (r.kind === 'voice') m.voice = { url, type: r.type, size: r.size, dur: r.w || 0 };
         else m.file = { url, name: r.name, type: r.type, size: r.size };
       }
       if (r.reply_id) m.replyTo = { id: r.reply_id, from: r.reply_from, text: r.reply_text || '' };
@@ -484,6 +703,12 @@ export class Papote extends DurableObject {
   msgById(id) {
     const rows = this.all(this.msgSelect('m.id = ?'), id);
     return this.msgPayloads(rows)[0] || null;
+  }
+  // Un message a changé : on renvoie aussi les réponses qui le citent
+  sendUpdates(chatId, id) {
+    const rows = this.all(this.msgSelect('(m.id = ? OR m.reply_id = ?) AND m.chat_id = ? LIMIT 200'), id, id, chatId);
+    const members = this.memberUids(chatId);
+    for (const msg of this.msgPayloads(rows)) this.sendTo(members, { t: 'msgUpd', chatId, msg });
   }
 }
 
@@ -507,6 +732,115 @@ const OPS = {
     const was = this.isOnline(uid);
     ws.serializeAttachment({ ...att, away: false });
     if (!was) this.sendStatus(uid);
+  },
+  // L'onglet est caché / affiché (tout de suite) : sert à savoir s'il faut une notification push
+  vis(uid, { hidden }, ws) {
+    const att = ws.deserializeAttachment();
+    ws.serializeAttachment({ ...att, hidden: !!hidden });
+  },
+
+  // "… est en train d'écrire" : rien n'est enregistré, on prévient juste les autres
+  typing(uid, { chatId }) {
+    const c = this.chatRow(chatId);
+    must(c && c.accepted && this.isMember(chatId, uid));
+    this.sendTo(this.memberUids(chatId).filter((u) => u !== uid), { t: 'typing', chatId, uid });
+  },
+
+  // Recevoir les notifications sur cet appareil (même Papote fermé)
+  pushSub(uid, { endpoint, p256dh, auth }, ws) {
+    must(typeof endpoint === 'string' && endpoint.length < 1000 && PUSH_HOSTS.test(endpoint), 'invalid');
+    must(typeof p256dh === 'string' && /^[A-Za-z0-9_-]{80,100}$/.test(p256dh), 'invalid');
+    must(typeof auth === 'string' && /^[A-Za-z0-9_-]{16,30}$/.test(auth), 'invalid');
+    const sid = ws.deserializeAttachment().sid;
+    this.sql.exec(
+      'INSERT OR REPLACE INTO push_subs (endpoint, uid, sid, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+      endpoint, uid, sid, p256dh, auth, Date.now(),
+    );
+    // 10 appareils maximum par compte (on oublie les plus anciens)
+    this.sql.exec(
+      `DELETE FROM push_subs WHERE uid = ? AND endpoint NOT IN
+       (SELECT endpoint FROM push_subs WHERE uid = ? ORDER BY created_at DESC LIMIT 10)`, uid, uid,
+    );
+  },
+  pushUnsub(uid, { endpoint }) {
+    this.sql.exec('DELETE FROM push_subs WHERE endpoint = ? AND uid = ?', String(endpoint), uid);
+  },
+
+  removeAvatar(uid) {
+    this.sql.exec('UPDATE users SET avatar = NULL WHERE uid = ?', uid);
+    this.sendPerson(uid);
+  },
+
+  // Épingler une conversation en haut de la liste (seulement pour moi)
+  pin(uid, { chatId, pinned }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    let pins = this.pinsOf(uid).filter((id) => id !== chatId && this.isMember(id, uid));
+    if (pinned) {
+      must(pins.length < 10, 'too-many-pins');
+      pins = [chatId, ...pins];
+    }
+    this.sql.exec('UPDATE users SET pins = ? WHERE uid = ?', JSON.stringify(pins), uid);
+    this.sendTo([uid], { t: 'pins', pins });
+    return { pins };
+  },
+
+  // Chercher un mot dans une conversation
+  search(uid, { chatId, q }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    q = typeof q === 'string' ? q.trim() : '';
+    must(q.length >= 1 && q.length <= 100, 'invalid');
+    const like = '%' + q.replace(/[\\%_]/g, (ch) => '\\' + ch) + '%';
+    const rows = this.all(
+      this.msgSelect(`m.chat_id = ? AND m.deleted = 0 AND m.text LIKE ? ESCAPE '\\' ORDER BY m.seq DESC LIMIT 50`),
+      chatId, like,
+    );
+    return { msgs: this.msgPayloads(rows) };
+  },
+
+  // Modifier un de ses messages
+  editMsg(uid, { chatId, msgId, text }) {
+    const c = this.chatRow(chatId);
+    must(c && c.accepted && this.isMember(chatId, uid));
+    const r = this.one('SELECT * FROM messages WHERE id = ? AND chat_id = ?', String(msgId), chatId);
+    must(r, 'not-found');
+    must(r.from_uid === uid && !r.deleted);
+    text = typeof text === 'string' ? text : '';
+    must(text.length <= 1000, 'too-long');
+    must(r.blob_id || r.gif || text.trim().length > 0, 'empty');
+    if (text !== r.text) {
+      this.sql.exec('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?', text, Date.now(), r.id);
+      // Les réponses à ce message montrent le nouveau texte
+      const b = r.blob_id ? this.one('SELECT kind, type, name FROM blobs WHERE id = ?', r.blob_id) : null;
+      const label = b ? fileLabel(b.kind, b.type, b.name) : r.gif ? 'GIF' : '';
+      const raw = label ? label + (text ? ' · ' + text : '') : text;
+      this.sql.exec('UPDATE messages SET reply_text = ? WHERE reply_id = ? AND chat_id = ?', cut(raw.replace(/\s+/g, ' ').trim(), 120), r.id, chatId);
+      this.refreshLast(chatId);
+    }
+    this.sendUpdates(chatId, r.id);
+    this.pushChat(chatId);
+    return this.msgById(r.id);
+  },
+
+  // Supprimer un de ses messages (pour tout le monde)
+  deleteMsg(uid, { chatId, msgId }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    const r = this.one('SELECT * FROM messages WHERE id = ? AND chat_id = ?', String(msgId), chatId);
+    must(r, 'not-found');
+    must(r.from_uid === uid);
+    if (r.deleted) return;
+    this.sql.exec(
+      `UPDATE messages SET deleted = 1, text = '', gif = NULL, blob_id = NULL, edited_at = NULL,
+       reply_id = NULL, reply_from = NULL, reply_text = NULL WHERE id = ?`, r.id,
+    );
+    this.sql.exec('DELETE FROM reactions WHERE msg_id = ?', r.id);
+    this.sql.exec(`UPDATE messages SET reply_text = '🚫 Message supprimé' WHERE reply_id = ? AND chat_id = ?`, r.id, chatId);
+    if (r.blob_id) {
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
+      this.env.BLOBS.getByName(chatId).del(r.blob_id).catch((err) => console.error('blob', err));
+    }
+    this.refreshLast(chatId);
+    this.sendUpdates(chatId, r.id);
+    this.pushChat(chatId);
   },
 
   // Mode nuit, couleur, fond, taille du texte
@@ -541,6 +875,8 @@ const OPS = {
     );
     this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?), (?, ?)', id, uid, id, other.uid);
     this.pushChat(id);
+    const me = this.one('SELECT username FROM users WHERE uid = ?', uid);
+    this.notify([other.uid], { title: 'Nouvelle demande d’ami', body: `${me?.username || '?'} veut être ton ami`, tag: 'requests' });
     return { chatId: id, accepted: false };
   },
 
@@ -617,9 +953,20 @@ const OPS = {
   },
 
   // Les messages d'une conversation : les 50 derniers, ou les 50 d'avant "before"
-  messages(uid, { chatId, before }) {
+  // (avec "from" : tous les messages depuis celui-là, pour aller voir un vieux message trouvé par la recherche)
+  messages(uid, { chatId, before, from }) {
     must(this.chatRow(chatId) && this.isMember(chatId, uid));
     let rows;
+    if (typeof before === 'string' && typeof from === 'string') {
+      const b = this.one('SELECT seq FROM messages WHERE id = ? AND chat_id = ?', before, chatId);
+      const f = this.one('SELECT seq FROM messages WHERE id = ? AND chat_id = ?', from, chatId);
+      must(b && f, 'not-found');
+      const count = this.one('SELECT COUNT(*) AS n FROM messages WHERE chat_id = ? AND seq >= ? AND seq < ?', chatId, f.seq, b.seq).n;
+      must(count <= 2000, 'too-old');
+      rows = this.all(this.msgSelect('m.chat_id = ? AND m.seq >= ? AND m.seq < ? ORDER BY m.seq'), chatId, f.seq, b.seq);
+      const more = !!this.one('SELECT 1 AS x FROM messages WHERE chat_id = ? AND seq < ?', chatId, f.seq);
+      return { msgs: this.msgPayloads(rows), more };
+    }
     if (typeof before === 'string') {
       const b = this.one('SELECT seq FROM messages WHERE id = ? AND chat_id = ?', before, chatId);
       must(b, 'not-found');
@@ -632,7 +979,7 @@ const OPS = {
   },
 
   // Envoyer un message (texte, photo ou fichier ; peut répondre à un autre message)
-  send(uid, { chatId, mid, text, replyTo, blob }) {
+  send(uid, { chatId, mid, text, replyTo, blob, gif }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && this.isMember(chatId, uid));
     must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
@@ -647,32 +994,47 @@ const OPS = {
       b = this.one('SELECT * FROM blobs WHERE id = ? AND chat_id = ? AND uploader = ? AND used = 0', String(blob), chatId, uid);
       must(b, 'invalid');
     }
-    must(b || text.trim().length > 0, 'empty');
+    // Un GIF (choisi dans la recherche GIPHY)
+    let g = null;
+    if (gif != null && !b) {
+      must(typeof gif === 'object' && typeof gif.url === 'string' && /^https:\/\/(media\d*|i)\.giphy\.com\/[A-Za-z0-9/._=&?-]{1,400}$/.test(gif.url), 'invalid');
+      const w = Number(gif.w);
+      const h = Number(gif.h);
+      must(Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= 2000 && h <= 2000, 'invalid');
+      g = JSON.stringify({ url: gif.url, w, h });
+    }
+    must(b || g || text.trim().length > 0, 'empty');
     must(this.hit(`send:${uid}`, 3000, DAY), 'too-many');
 
     let reply = null;
     if (replyTo != null) {
       const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), String(replyTo), chatId);
-      must(r, 'not-found');
-      const label = r.blob_id ? fileLabel(r.kind, r.type, r.name) : '';
+      must(r && !r.deleted, 'not-found');
+      const label = r.blob_id ? fileLabel(r.kind, r.type, r.name) : r.gif ? 'GIF' : '';
       const raw = label ? label + (r.text ? ' · ' + r.text : '') : r.text;
       reply = { id: r.id, from: r.from_uid, text: cut(raw.replace(/\s+/g, ' ').trim(), 120) };
     }
 
     const now = Date.now();
     this.sql.exec(
-      `INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, reply_id, reply_from, reply_text)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      mid, chatId, uid, text, now, b?.id ?? null, reply?.id ?? null, reply?.from ?? null, reply?.text ?? null,
+      `INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, reply_id, reply_from, reply_text, gif)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      mid, chatId, uid, text, now, b?.id ?? null, reply?.id ?? null, reply?.from ?? null, reply?.text ?? null, g,
     );
     if (b) this.sql.exec('UPDATE blobs SET used = 1 WHERE id = ?', b.id);
-    const last = b ? fileLabel(b.kind, b.type, b.name) : cut(text, 80);
+    const last = b ? fileLabel(b.kind, b.type, b.name) : g ? 'GIF' : cut(text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, chatId);
 
     const msg = this.msgById(mid);
     const members = this.memberUids(chatId);
     this.sendTo(members, { t: 'msg', chatId, msg });
     this.pushChat(chatId);
+    // Notification push pour ceux qui n'ont pas Papote ouvert
+    const sender = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
+    const preview = (b || g) && text ? `${last} · ${cut(text, 80)}` : last;
+    this.notify(members.filter((u) => u !== uid), c.is_group
+      ? { title: c.title || 'Groupe', body: `${sender} : ${preview}`, chatId, tag: chatId }
+      : { title: sender, body: preview, chatId, tag: chatId });
     return msg;
   },
 
@@ -680,7 +1042,7 @@ const OPS = {
   react(uid, { chatId, msgId, emoji }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && this.isMember(chatId, uid));
-    must(this.one('SELECT 1 AS x FROM messages WHERE id = ? AND chat_id = ?', String(msgId), chatId), 'not-found');
+    must(this.one('SELECT 1 AS x FROM messages WHERE id = ? AND chat_id = ? AND deleted = 0', String(msgId), chatId), 'not-found');
     if (emoji == null) {
       this.sql.exec('DELETE FROM reactions WHERE msg_id = ? AND uid = ?', msgId, uid);
     } else {
@@ -745,6 +1107,11 @@ export class BlobStore extends DurableObject {
       if (to > from) out.set(chunk.subarray(from - chunkStart, to - chunkStart), from - start);
     }
     return { ...meta, start, end, data: out.buffer };
+  }
+
+  del(id) {
+    this.sql.exec('DELETE FROM chunks WHERE id = ?', id);
+    this.sql.exec('DELETE FROM blobs WHERE id = ?', id);
   }
 
   // Conversation supprimée : on vide le coffre (il peut resservir si les deux redeviennent amis)
@@ -820,6 +1187,71 @@ async function route(request, env, url) {
       : await main.login({ email: body.email, key: body.key, ip });
     if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
     return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
+  }
+
+  // Mot de passe oublié : envoie un lien par email
+  if (path === '/api/forgot' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await main.forgot({ email: body.email, ip, origin: url.origin });
+    if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
+    return json({ ok: true });
+  }
+  // Nouveau mot de passe (avec le lien reçu par email)
+  if (path === '/api/reset' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await main.resetPassword({ token: body.token, email: body.email, key: body.key });
+    if (r.error) return json({ error: r.error }, 400);
+    return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
+  }
+
+  // Photo de profil : POST /api/avatar (une image JPEG déjà réduite par le navigateur)
+  if (path === '/api/avatar' && method === 'POST') {
+    const s = await readSession(request, env);
+    if (!s) return json({ error: 'logged-out' }, 401);
+    const data = await request.arrayBuffer();
+    const type = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (!data.byteLength || data.byteLength > AVATAR_MAX) return json({ error: 'too-big' }, 413);
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) return json({ error: 'invalid' }, 400);
+    const store = env.BLOBS.getByName('avatars');
+    await store.del(s.uid);
+    await store.put(s.uid, type, 'avatar', data);
+    return json(await main.setAvatar(s.uid));
+  }
+  // Voir la photo de profil de quelqu'un : GET /api/avatar/{uid}?v=...
+  const am = path.match(/^\/api\/avatar\/([A-Za-z0-9]{20})$/);
+  if (am && method === 'GET') {
+    const s = await readSession(request, env);
+    if (!s) return new Response('Connecte-toi.', { status: 401 });
+    const v = url.searchParams.get('v') || '';
+    if (v && request.headers.get('If-None-Match') === `"${v}"`) return new Response(null, { status: 304 });
+    const f = await env.BLOBS.getByName('avatars').get(am[1]);
+    if (!f || f.bad) return new Response('Introuvable', { status: 404 });
+    return new Response(f.data, {
+      headers: {
+        'Content-Type': f.type,
+        'Cache-Control': v ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+        ETag: `"${v}"`,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
+  // Chercher des GIF (avec GIPHY, si une clé est configurée) : GET /api/gif?q=...
+  if (path === '/api/gif' && method === 'GET') {
+    const s = await readSession(request, env);
+    if (!s) return json({ error: 'logged-out' }, 401);
+    if (!env.GIPHY_KEY) return json({ error: 'no-gif' }, 404);
+    const q = (url.searchParams.get('q') || '').trim().slice(0, 50);
+    const api = new URL(`https://api.giphy.com/v1/gifs/${q ? 'search' : 'trending'}`);
+    api.search = new URLSearchParams({ api_key: env.GIPHY_KEY, limit: '24', rating: 'pg', lang: 'fr', ...(q ? { q } : {}) });
+    const r = await fetch(api, { cf: { cacheTtl: 300 } });
+    if (!r.ok) return json({ error: 'server' }, 502);
+    const d = await r.json();
+    const gifs = (d.data || []).map((x) => {
+      const im = x.images?.fixed_width || x.images?.downsized;
+      return im?.url ? { id: x.id, url: im.url, w: Number(im.width), h: Number(im.height), title: x.title || '' } : null;
+    }).filter(Boolean);
+    return json({ gifs });
   }
 
   if (path === '/api/logout' && method === 'POST') {

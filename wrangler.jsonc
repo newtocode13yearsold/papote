@@ -17,6 +17,14 @@
       { "name": "BLOBS", "class_name": "BlobStore" }
     ]
   },
+  // "Mot de passe oublié" : envoie l'email avec Cloudflare Email Sending.
+  // Marche une fois MAIL_FROM rempli avec une adresse d'un domaine vérifié sur Cloudflare
+  // (ex. "papote@mondomaine.fr"). Vide = la fonction est coupée.
+  "send_email": [{ "name": "EMAIL" }],
+  "vars": {
+    "MAIL_FROM": ""
+  },
+  // Les GIF : ajoute une clé GIPHY gratuite avec  npx wrangler secret put GIPHY_KEY
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["Papote", "BlobStore"] }
   ],

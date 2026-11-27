@@ -6,6 +6,11 @@ Un petit site pour discuter avec ses amis :
 2. Ajoute tes amis avec leur pseudo, ou choisis-les dans la liste « Tout le monde » (ils doivent accepter ta demande).
 3. Discute avec eux en direct, seul à seul ou en groupe (3 à 20 personnes).
 
+Dans une conversation : photos et fichiers, **messages vocaux** (bouton micro), emojis et **GIF**,
+réactions, répondre à un message, **modifier ou supprimer** ses messages, « … écrit » quand l'autre tape,
+**chercher** un mot, **épingler** la conversation en haut de la liste. Chacun peut mettre une
+**photo de profil** (Personnaliser). Les **notifications** arrivent même quand Papote est fermé.
+
 ## Comment ça marche
 
 Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
@@ -47,9 +52,22 @@ npm run deploy
 
 Le site sera sur `https://papote.<ton-compte>.workers.dev`.
 
+### En option
+
+- **GIF** : crée une clé gratuite sur https://developers.giphy.com, puis
+  `npx wrangler secret put GIPHY_KEY`. Sans clé, l'onglet GIF est simplement caché.
+- **Mot de passe oublié** (envoi d'un lien par email) : il faut un nom de domaine ajouté à Cloudflare,
+  avec l'envoi d'emails activé : `npx wrangler email sending enable mondomaine.fr`.
+  Puis mets l'adresse d'envoi dans `wrangler.jsonc` (`"MAIL_FROM": "papote@mondomaine.fr"`) et redéploie.
+  Sans ça, le formulaire dit que la fonction n'est pas disponible.
+  Pour tester sur son ordi : mets `MAIL_FROM="papote@example.com"` dans un fichier `.dev.vars` ;
+  l'email n'est pas vraiment envoyé, son contenu s'affiche dans le terminal.
+- **Notifications quand Papote est fermé** : rien à faire, la clé est créée toute seule au premier lancement.
+  Sur iPhone, il faut d'abord installer Papote sur l'écran d'accueil (iOS 16.4 ou plus).
+
 ## Limites (offre gratuite Cloudflare)
 
 - 100 000 requêtes par jour vers les Durable Objects (les messages WebSocket comptent 20 fois moins),
   5 Go de stockage en tout. C'est large pour une classe ou un groupe d'amis.
-- « Mot de passe oublié » n'existe pas encore (il faudrait pouvoir envoyer des emails).
+- Messages vocaux : 3 minutes maximum. Photo de profil : 300 Ko (réduite automatiquement).
 - Les anciens comptes et messages Firebase n'ont pas été copiés : tout le monde se réinscrit.

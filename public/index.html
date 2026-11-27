@@ -69,6 +69,29 @@
         <button class="link" type="button" id="forgotBtn">Mot de passe oublié ?</button>
       </form>
 
+      <!-- Mot de passe oublié : on envoie un lien par email -->
+      <form id="forgotForm" class="form" hidden>
+        <p class="form-intro">Donne l'email de ton compte : tu vas recevoir un lien pour choisir un nouveau mot de passe.</p>
+        <label>Email
+          <input type="email" name="email" required autocomplete="email" placeholder="toi@exemple.fr">
+        </label>
+        <button class="btn primary" type="submit">Recevoir le lien</button>
+        <button class="link" type="button" data-back-login>Retour à la connexion</button>
+      </form>
+
+      <!-- Le lien reçu par email ouvre ce formulaire -->
+      <form id="resetForm" class="form" hidden>
+        <p class="form-intro">Choisis ton nouveau mot de passe.</p>
+        <label>Email de ton compte
+          <input type="email" name="email" required autocomplete="email" placeholder="toi@exemple.fr">
+        </label>
+        <label>Nouveau mot de passe
+          <input type="password" name="password" required minlength="6" autocomplete="new-password" placeholder="6 caractères minimum">
+        </label>
+        <button class="btn primary" type="submit">Changer mon mot de passe</button>
+        <button class="link" type="button" data-back-login>Retour à la connexion</button>
+      </form>
+
       <p id="authMsg" class="msg" role="status"></p>
     </div>
   </main>
@@ -163,6 +186,12 @@
               <small id="chatStatus"></small>
             </span>
           </button>
+          <button class="icon-btn" id="searchBtn" type="button" title="Chercher dans la conversation" aria-label="Chercher dans la conversation">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          </button>
+          <button class="icon-btn pin-btn" id="pinBtn" type="button" title="Épingler en haut de la liste" aria-label="Épingler la conversation" aria-pressed="false">
+            <svg viewBox="0 0 24 24"><path d="M12 17v5M9 3h6l-1 6 4 4v2H6v-2l4-4z"/></svg>
+          </button>
           <button class="icon-btn" id="groupBtn" type="button" title="Membres du groupe" aria-label="Membres du groupe" hidden>
             <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>
           </button>
@@ -170,6 +199,14 @@
             <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
           </button>
         </header>
+        <div class="search-bar" id="searchBar" hidden>
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
+          <input type="text" id="searchInput" placeholder="Chercher un mot…" maxlength="100" autocomplete="off" aria-label="Chercher dans la conversation">
+          <button type="button" class="icon-btn" id="searchClose" title="Fermer la recherche" aria-label="Fermer la recherche">
+            <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+        </div>
+        <div class="search-results" id="searchResults" hidden></div>
         <div class="messages" id="messages" aria-live="polite"></div>
         <div class="pending-note" id="pendingNote" hidden></div>
         <div class="upload-bar" id="uploadBar" hidden>
@@ -188,13 +225,46 @@
             <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
           </button>
         </div>
+        <!-- Emojis et GIF -->
+        <div class="emoji-panel" id="emojiPanel" hidden>
+          <div class="emoji-tabs" id="emojiTabs">
+            <button type="button" data-etab="emoji" aria-pressed="true">Emojis</button>
+            <button type="button" data-etab="gif" aria-pressed="false">GIF</button>
+          </div>
+          <div class="emoji-grid" id="emojiGrid"></div>
+          <div class="gif-box" id="gifBox" hidden>
+            <input type="text" id="gifSearch" placeholder="Chercher un GIF…" maxlength="50" autocomplete="off" aria-label="Chercher un GIF">
+            <div class="gif-grid" id="gifGrid"></div>
+            <p class="gif-credit">Avec GIPHY</p>
+          </div>
+        </div>
+        <!-- Enregistrement d'un message vocal -->
+        <div class="record-bar" id="recordBar" hidden>
+          <button type="button" class="icon-btn danger" id="recordCancel" title="Annuler" aria-label="Annuler le message vocal">
+            <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
+          </button>
+          <span class="rec-dot" aria-hidden="true"></span>
+          <span id="recordTime">0:00</span>
+          <span class="rec-hint">Enregistrement…</span>
+          <button type="button" class="btn primary send" id="recordSend" aria-label="Envoyer le message vocal">
+            <svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
+          </button>
+        </div>
         <form class="composer" id="sendForm">
           <button type="button" class="icon-btn attach" id="attachBtn" title="Envoyer une photo" aria-label="Envoyer une photo ou un fichier">
             <svg viewBox="0 0 24 24"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
           </button>
           <input type="file" id="fileInput" multiple hidden>
-          <textarea name="text" rows="1" maxlength="1000" placeholder="Écris un message…" aria-label="Message"></textarea>
-          <button class="btn primary send" type="submit" aria-label="Envoyer">
+          <div class="text-wrap">
+            <textarea name="text" rows="1" maxlength="1000" placeholder="Écris un message…" aria-label="Message"></textarea>
+            <button type="button" class="icon-btn emoji-btn" id="emojiBtn" title="Emojis et GIF" aria-label="Emojis et GIF" aria-expanded="false">
+              <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M8.5 14.5a4.5 4.5 0 0 0 7 0M9 9.5h.01M15 9.5h.01"/></svg>
+            </button>
+          </div>
+          <button type="button" class="btn primary send mic" id="micBtn" title="Message vocal" aria-label="Enregistrer un message vocal">
+            <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
+          </button>
+          <button class="btn primary send" id="sendBtn" type="submit" aria-label="Envoyer">
             <svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
           </button>
         </form>
@@ -211,6 +281,16 @@
       </button>
     </header>
     <div class="settings-body">
+      <h3>Photo de profil</h3>
+      <div class="avatar-edit">
+        <span class="avatar big" id="avatarPreview"></span>
+        <div class="avatar-actions">
+          <button class="btn primary small" type="button" id="avatarPick">Choisir une photo</button>
+          <button class="btn ghost small" type="button" id="avatarRemove">Retirer</button>
+        </div>
+        <input type="file" id="avatarInput" accept="image/*" hidden>
+      </div>
+
       <h3>Mode</h3>
       <div class="segmented" id="themeChoice">
         <button type="button" data-theme="light">
