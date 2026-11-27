@@ -4,38 +4,52 @@ Un petit site pour discuter avec ses amis :
 
 1. Crée ton compte avec ton **email**, un **pseudo** et un mot de passe.
 2. Ajoute tes amis avec leur pseudo, ou choisis-les dans la liste « Tout le monde » (ils doivent accepter ta demande).
-3. Discute avec eux en direct.
+3. Discute avec eux en direct, seul à seul ou en groupe (3 à 20 personnes).
 
 ## Comment ça marche
 
-- **index.html / style.css / app.js** : le site (pas besoin de build).
-- **Firebase Auth** gère les comptes (email + mot de passe).
-- **Cloud Firestore** stocke les pseudos, les amitiés et les messages, en temps réel.
-- **firestore.rules** : les règles de sécurité. On ne peut lire que ses propres
-  conversations, et on ne peut écrire que dans une conversation acceptée par les deux amis.
-  L'email n'est jamais visible par les autres, seulement le pseudo.
+Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
 
-- **Realtime Database** (`database.rules.json`) : qui est en ligne (`status/{uid}`).
-  Quand l'onglet se ferme, Firebase passe la personne « hors ligne » tout seul.
-- **sw.js** : service worker pour afficher les notifications de nouveaux messages
-  (elles marchent tant que Papote est ouvert dans un onglet) et pour pouvoir
-  **installer Papote comme une application** (avec `manifest.webmanifest` et le dossier `icons/`).
-  Sur ordi / Android : bouton « Installer » ; sur iPhone : Partager > « Sur l'écran d'accueil ».
-- **Photos** : elles sont réduites par le site (1600 px max, JPEG) puis rangées directement
-  dans le message Firestore. Pas besoin de Firebase Storage (qui demande un compte payant).
-  Les vidéos et autres fichiers passent encore par Storage, qui n'est pas activé.
-- **Groupes** : une conversation à plusieurs (3 à 20 personnes) a `group: true`, un `title`
-  et un id qui commence par `g_`. Chaque membre peut renommer le groupe, ajouter ses amis
-  ou partir ; celui qui l'a créé peut le supprimer.
+- **public/** : le site (pas besoin de build).
+  - `index.html`, `style.css`, `app.js` : l'interface.
+  - `api.js` : parle au serveur. Les comptes passent par `/api/signup`, `/api/login` et `/api/logout`
+    (un cookie garde la session 60 jours). Tout le reste passe par **une seule connexion en direct**
+    (WebSocket `/api/ws`) : messages, amis, groupes, réactions, « vu », qui est en ligne.
+    Si le réseau coupe, l'appli se reconnecte toute seule et les messages en attente partent dès que ça revient.
+  - `sw.js` + `manifest.webmanifest` + `icons/` : notifications et **installer Papote comme une application**.
+- **src/index.js** : le serveur.
+  - Le Worker vérifie le cookie, puis passe la main aux Durable Objects.
+  - `Papote` (un Durable Object avec une base SQLite) range les comptes, les amitiés, les groupes
+    et les messages, et envoie les nouveautés en direct à chacun.
+  - `BlobStore` (un Durable Object par conversation) range les photos et fichiers (15 Mo max par fichier).
+    Seuls les membres de la conversation peuvent les voir.
+- **Mots de passe** : ils ne quittent jamais l'appareil. Le navigateur en tire une empreinte
+  (PBKDF2, 200 000 tours) et le serveur la hache encore une fois avant de la ranger.
+- L'email n'est jamais montré aux autres, seulement le pseudo.
 
-Projet Firebase : `chat-amis-tl26`. Pour redéployer les règles :
-
-```bash
-npx firebase-tools deploy --only firestore,database --project chat-amis-tl26
-```
-
-Tester en local :
+## Tester sur son ordi
 
 ```bash
-npx serve . -l 5550
+npm install
+npm run dev
 ```
+
+Puis ouvre http://localhost:8787. Les données locales sont dans `.wrangler/` (efface ce dossier pour repartir de zéro).
+
+## Mettre en ligne
+
+Il faut un compte Cloudflare (gratuit).
+
+```bash
+npx wrangler login
+npm run deploy
+```
+
+Le site sera sur `https://papote.<ton-compte>.workers.dev`.
+
+## Limites (offre gratuite Cloudflare)
+
+- 100 000 requêtes par jour vers les Durable Objects (les messages WebSocket comptent 20 fois moins),
+  5 Go de stockage en tout. C'est large pour une classe ou un groupe d'amis.
+- « Mot de passe oublié » n'existe pas encore (il faudrait pouvoir envoyer des emails).
+- Les anciens comptes et messages Firebase n'ont pas été copiés : tout le monde se réinscrit.

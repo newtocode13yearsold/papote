@@ -1,30 +1,7 @@
 // Papote — chat entre amis.
-// Firebase Auth = les comptes (email + mot de passe)
-// Firestore     = la base de données en temps réel (pseudos, amis, messages)
-import { initializeApp } from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-app.js';
-import {
-  getAuth, onAuthStateChanged, createUserWithEmailAndPassword,
-  signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
-} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-auth.js';
-import {
-  getFirestore, doc, getDoc, setDoc, deleteDoc, collection, query, where,
-  orderBy, limit, limitToLast, onSnapshot, writeBatch, serverTimestamp, updateDoc, deleteField,
-  arrayUnion, arrayRemove,
-} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-firestore.js';
-import {
-  getStorage, ref as fileRef, uploadBytesResumable, getDownloadURL,
-} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-storage.js';
-import {
-  getDatabase, ref as dbRef, onValue, set as dbSet, onDisconnect, serverTimestamp as dbNow,
-} from 'https://www.gstatic.com/firebasejs/11.0.2/firebase-database.js';
-import { firebaseConfig } from './firebase-config.js';
-
-const app = initializeApp(firebaseConfig);
-const auth = getAuth(app);
-auth.languageCode = 'fr';
-const db = getFirestore(app);
-const storage = getStorage(app); // Firebase Storage = les photos, vidéos et fichiers envoyés
-const rtdb = getDatabase(app);    // Realtime Database = qui est en ligne
+// Le serveur tourne sur Cloudflare (voir src/index.js) ; api.js s'occupe de lui parler :
+// comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
+import { api, newId } from './api.js';
 
 const $ = (id) => document.getElementById(id);
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -34,13 +11,13 @@ let chats = [];         // mes conversations (amis + demandes)
 let openChatId = null;  // conversation ouverte
 let people = [];        // tous les membres inscrits (sauf moi)
 let peopleByUid = new Map(); // uid -> pseudo (pour les noms dans les groupes)
-let unsubChats = null;
-let unsubPeople = null;
-let unsubMessages = null;
+let serverOffset = 0;   // écart entre l'horloge de l'appareil et celle du serveur
+let hasMore = false;    // il reste des messages plus anciens à charger
+const serverNow = () => Date.now() + serverOffset;
 
 // ---------- Petits outils ----------
 function show(screen) {
-  for (const id of ['loading', 'authScreen', 'pickScreen', 'app']) $(id).hidden = id !== screen;
+  for (const id of ['loading', 'authScreen', 'app']) $(id).hidden = id !== screen;
 }
 
 let toastTimer;
@@ -68,7 +45,7 @@ function paintAvatar(el, name) {
   el.style.background = colorFor(name);
 }
 
-function toDate(ts) { return ts?.toDate ? ts.toDate() : new Date(); }
+function toDate(ts) { return typeof ts === 'number' ? new Date(ts) : new Date(); }
 function hhmm(d) { return d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }); }
 function dayLabel(d) {
   const today = new Date(); today.setHours(0, 0, 0, 0);
@@ -88,32 +65,35 @@ function shortTime(d) {
 function friendlyError(err) {
   const code = err?.code || '';
   const map = {
-    'auth/email-already-in-use': 'Cet email a déjà un compte. Connecte-toi plutôt.',
-    'auth/invalid-email': "Cet email n'est pas valide.",
-    'auth/weak-password': 'Mot de passe trop court (6 caractères minimum).',
-    'auth/invalid-credential': 'Email ou mot de passe incorrect.',
-    'auth/wrong-password': 'Email ou mot de passe incorrect.',
-    'auth/user-not-found': 'Email ou mot de passe incorrect.',
-    'auth/too-many-requests': 'Trop d’essais. Réessaie dans quelques minutes.',
-    'auth/network-request-failed': 'Pas de connexion internet.',
-    'permission-denied': "Action refusée. Ce pseudo est peut-être déjà pris.",
+    'email-taken': 'Cet email a déjà un compte. Connecte-toi plutôt.',
+    'invalid-email': "Cet email n'est pas valide.",
+    'invalid-username': 'Pseudo : 3 à 20 caractères (lettres, chiffres, _ ou .).',
+    'username-taken': 'Ce pseudo est déjà pris, choisis-en un autre.',
+    'bad-credentials': 'Email ou mot de passe incorrect.',
+    'too-many': 'Trop d’essais. Réessaie dans quelques minutes.',
+    network: 'Pas de connexion internet.',
+    'already-sent': 'Demande déjà envoyée, attends sa réponse.',
+    'already-friends': 'Vous êtes déjà amis.',
+    'not-found': 'Introuvable.',
+    'not-friends': 'Tu ne peux ajouter que tes amis.',
+    'too-many-members': '20 personnes maximum dans un groupe.',
   };
   return map[code] || 'Oups, une erreur est survenue. Réessaie.';
 }
 
-// "Lu jusqu'à" : gardé dans ce navigateur, et aussi dans la conversation
-// (chats/{id}.reads.{uid}) pour que ton ami voie que tu as lu ses messages
+// "Lu jusqu'à" : gardé dans ce navigateur, et aussi sur le serveur
+// (chat.reads[uid]) pour que ton ami voie que tu as lu ses messages
 function readMs(chat, uid) {
   const t = chat?.reads?.[uid];
-  return t?.toDate ? t.toDate().getTime() : 0;
+  return typeof t === 'number' ? t : 0;
 }
 function lastRead(chatId) {
   let local = 0;
   try { local = Number(localStorage.getItem(`papote_read_${me.uid}_${chatId}`)) || 0; } catch {}
   return Math.max(local, readMs(chats.find((c) => c.id === chatId), me.uid));
 }
-function markRead(chatId, ms) {
-  try { localStorage.setItem(`papote_read_${me.uid}_${chatId}`, String(ms || Date.now())); } catch {}
+function markRead(chatId) {
+  try { localStorage.setItem(`papote_read_${me.uid}_${chatId}`, String(serverNow())); } catch {}
 }
 
 // ---------- Connexion / inscription ----------
@@ -130,20 +110,6 @@ document.querySelectorAll('.tab').forEach((tab) => {
   });
 });
 
-// Réserve le pseudo + crée le profil, en une seule fois
-async function claimUsername(user, username) {
-  const lower = username.toLowerCase();
-  const batch = writeBatch(db);
-  batch.set(doc(db, 'usernames', lower), { uid: user.uid });
-  batch.set(doc(db, 'users', user.uid), { username, usernameLower: lower, createdAt: serverTimestamp() });
-  await batch.commit();
-}
-
-async function usernameTaken(username) {
-  const snap = await getDoc(doc(db, 'usernames', username.toLowerCase()));
-  return snap.exists();
-}
-
 $('signupForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
@@ -152,29 +118,15 @@ $('signupForm').addEventListener('submit', async (e) => {
   const username = f.username.value.trim();
   const password = f.password.value;
   if (!USERNAME_RE.test(username)) return setMsg($('authMsg'), 'Pseudo : 3 à 20 caractères (lettres, chiffres, _ ou .).');
+  if (password.length < 6) return setMsg($('authMsg'), 'Mot de passe trop court (6 caractères minimum).');
 
   btn.disabled = true;
   setMsg($('authMsg'), '');
-  pendingSignup = true;
   try {
-    const cred = await createUserWithEmailAndPassword(auth, email, password);
-    try {
-      if (await usernameTaken(username)) throw Object.assign(new Error('taken'), { code: 'taken' });
-      await claimUsername(cred.user, username);
-    } catch (err) {
-      // Le pseudo n'a pas pu être pris : on annule le compte pour pouvoir réessayer
-      await cred.user.delete().catch(() => {});
-      throw err;
-    }
-    pendingSignup = false;
-    await loadProfile(cred.user);
+    await api.signup(email, username, password);
+    startSession();
   } catch (err) {
-    pendingSignup = false;
-    if (err.code === 'taken' || err.code === 'permission-denied') {
-      setMsg($('authMsg'), 'Ce pseudo est déjà pris, choisis-en un autre.');
-    } else {
-      setMsg($('authMsg'), friendlyError(err));
-    }
+    setMsg($('authMsg'), friendlyError(err));
     show('authScreen');
   } finally {
     btn.disabled = false;
@@ -188,7 +140,8 @@ $('loginForm').addEventListener('submit', async (e) => {
   btn.disabled = true;
   setMsg($('authMsg'), '');
   try {
-    await signInWithEmailAndPassword(auth, f.email.value.trim(), f.password.value);
+    await api.login(f.email.value.trim(), f.password.value);
+    startSession();
   } catch (err) {
     setMsg($('authMsg'), friendlyError(err));
   } finally {
@@ -196,78 +149,146 @@ $('loginForm').addEventListener('submit', async (e) => {
   }
 });
 
-$('forgotBtn').addEventListener('click', async () => {
-  const email = $('loginForm').email.value.trim();
-  if (!email) return setMsg($('authMsg'), "Écris d'abord ton email au-dessus.");
-  try {
-    await sendPasswordResetEmail(auth, email);
-  } catch { /* on ne dit pas si l'email existe ou non */ }
-  setMsg($('authMsg'), 'Si un compte existe, un email pour changer le mot de passe vient d’être envoyé.', true);
-});
-
-$('pickForm').addEventListener('submit', async (e) => {
-  e.preventDefault();
-  const username = e.target.username.value.trim();
-  if (!USERNAME_RE.test(username)) return setMsg($('pickMsg'), 'Pseudo : 3 à 20 caractères (lettres, chiffres, _ ou .).');
-  try {
-    if (await usernameTaken(username)) return setMsg($('pickMsg'), 'Ce pseudo est déjà pris.');
-    await claimUsername(auth.currentUser, username);
-    await loadProfile(auth.currentUser);
-  } catch (err) {
-    setMsg($('pickMsg'), err.code === 'permission-denied' ? 'Ce pseudo est déjà pris.' : friendlyError(err));
-  }
+// Pas encore d'email pour changer le mot de passe (le serveur n'envoie pas d'emails)
+$('forgotBtn').addEventListener('click', () => {
+  setMsg($('authMsg'), 'Pas encore possible de changer un mot de passe oublié. Demande à celui qui gère Papote, ou crée un nouveau compte.');
 });
 
 document.querySelectorAll('[data-logout]').forEach((b) => b.addEventListener('click', async () => {
-  // On se met "hors ligne" avant de partir (après, on n'a plus le droit d'écrire)
-  if (me) {
-    const wait = (p) => Promise.race([p, new Promise((r) => setTimeout(r, 1500))]); // sans réseau, on n'attend pas
-    await wait(onDisconnect(myStatusRef()).cancel().catch(() => {}));
-    await wait(setMyStatus(false));
-  }
-  signOut(auth);
+  await api.logout();
+  cleanup();
+  show('authScreen');
 }));
 
 // ---------- Session ----------
-let pendingSignup = false;
-
-onAuthStateChanged(auth, async (user) => {
-  cleanup();
-  if (!user) { show('authScreen'); return; }
-  if (pendingSignup) return; // l'inscription s'occupe de la suite
+// Au démarrage : déjà connecté ? (le cookie de session est gardé par le navigateur)
+async function boot() {
   show('loading');
-  try {
-    await loadProfile(user);
-  } catch {
-    show('authScreen');
-    setMsg($('authMsg'), 'Impossible de charger ton profil. Vérifie ta connexion.');
-  }
-});
+  let who = 'unknown';
+  try { who = await api.me(); } catch { /* pas de réseau : on essaie quand même de se connecter */ }
+  if (!who) { show('authScreen'); return; }
+  startSession();
+}
 
-async function loadProfile(user) {
-  const snap = await getDoc(doc(db, 'users', user.uid));
-  if (!snap.exists()) { show('pickScreen'); return; }
-  me = { uid: user.uid, username: snap.data().username };
-  // Les couleurs choisies sur un autre appareil reviennent avec le compte
-  if (snap.data().prefs) Theme.set(snap.data().prefs);
-  refreshSettingsUI();
-  $('meName').textContent = me.username;
-  paintAvatar($('meAvatar'), me.username);
-  show('app');
-  listenChats();
-  listenPeople();
-  startPresence();
-  refreshNotifUI();
+function startSession() {
+  show('loading');
+  api.connect(onServer);
+}
+
+// Tout ce que le serveur nous dit en direct
+function onServer(ev) {
+  switch (ev.t) {
+    case 'ready': onReady(ev); break;
+    case 'chat': onChat(ev.chat); break;
+    case 'chatGone': onChatGone(ev.id); break;
+    case 'msg': onMsg(ev.chatId, ev.msg); break;
+    case 'msgUpd': onMsg(ev.chatId, ev.msg, true); break;
+    case 'person': onPerson(ev.person); break;
+    case 'status': onStatus(ev); break;
+    case 'offline': setOffline(true); break;
+    case 'loggedOut':
+      cleanup();
+      show('authScreen');
+      setMsg($('authMsg'), 'Tu as été déconnecté. Reconnecte-toi.');
+      break;
+  }
+}
+
+function byLast(a, b) { return (b.lastAt || 0) - (a.lastAt || 0); } // plus récentes en haut
+
+// Connecté (au démarrage, ou de nouveau après une coupure) : le serveur envoie tout
+function onReady(s) {
+  const first = !me || me.uid !== s.me.uid;
+  serverOffset = s.now - Date.now();
+  me = { uid: s.me.uid, username: s.me.username };
+  people = s.people;
+  peopleByUid = new Map(people.map((p) => [p.uid, p.username]));
+  friendStatus.clear();
+  for (const [uid, st] of Object.entries(s.status || {})) friendStatus.set(uid, st);
+  chats = s.chats.sort(byLast);
+  // Ce qui est arrivé pendant la coupure (sons et notifications)
+  for (const c of chats) noticeChat(c);
+  chatsLoaded = true;
+
+  if (first) {
+    // Les couleurs choisies sur un autre appareil reviennent avec le compte
+    if (s.me.prefs) Theme.set(s.me.prefs);
+    refreshSettingsUI();
+    $('meName').textContent = me.username;
+    paintAvatar($('meAvatar'), me.username);
+    show('app');
+    refreshNotifUI();
+  }
+  setOffline(false);
+  renderLists();
+  if (openChatId) {
+    const c = chats.find((x) => x.id === openChatId);
+    if (!c) { closeChat(); toast('Cette conversation a été supprimée.'); }
+    else { renderChatState(c); loadMessages(openChatId); }
+  }
+  if (document.visibilityState !== 'visible') goAwaySoon();
+}
+
+// "Connecté" / "Hors ligne…" sous ton pseudo
+function setOffline(off) {
+  const el = document.querySelector('.side-head .me small');
+  if (el) el.textContent = off ? 'Hors ligne… reconnexion' : 'Connecté';
+}
+
+function onChat(c) {
+  const i = chats.findIndex((x) => x.id === c.id);
+  if (i >= 0) chats[i] = c; else chats.push(c);
+  chats.sort(byLast);
+  noticeChat(c);
+  renderLists();
+  if (openChatId === c.id) { renderChatState(c); paintSeen(); markSeen(c.id); }
+}
+
+function onChatGone(id) {
+  chats = chats.filter((c) => c.id !== id);
+  knownLastAt.delete(id);
+  if (openChatId === id) { closeChat(); toast('Cette conversation a été supprimée.'); }
+  renderLists();
+}
+
+function onPerson(p) {
+  if (!me || p.uid === me.uid || peopleByUid.has(p.uid)) return;
+  people.push(p);
+  people.sort((a, b) => a.username.toLowerCase().localeCompare(b.username.toLowerCase()));
+  peopleByUid.set(p.uid, p.username);
+  renderLists();
+}
+
+function onStatus({ uid, online, lastSeen }) {
+  if (!uid) return;
+  friendStatus.set(uid, { online, lastSeen });
+  renderLists();
+  paintChatStatus();
+}
+
+// Un message nouveau (ou modifié : réaction) dans une conversation
+function onMsg(chatId, m, update = false) {
+  if (!m || chatId !== openChatId) return;
+  const i = currentMsgs.findIndex((x) => x.id === m.id);
+  if (i >= 0) {
+    const next = [...currentMsgs];
+    next[i] = m;
+    renderMessages(next);
+  } else if (!update) {
+    renderMessages([...currentMsgs, m]);
+  } else {
+    return;
+  }
+  markRead(chatId);
+  markSeen(chatId);
 }
 
 function cleanup() {
-  unsubChats?.(); unsubChats = null;
-  unsubPeople?.(); unsubPeople = null;
-  unsubMessages?.(); unsubMessages = null;
   stopPresence();
   chatsLoaded = false;
   knownLastAt.clear();
   me = null; chats = []; people = []; peopleByUid = new Map(); openChatId = null;
+  currentMsgs = [];
   replyingTo = null;
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
@@ -294,26 +315,6 @@ function userName(uid) {
   if (peopleByUid.has(uid)) return peopleByUid.get(uid);
   for (const c of chats) if (c.names?.[uid]) return c.names[uid];
   return '?';
-}
-
-function listenChats() {
-  const q = query(collection(db, 'chats'), where('members', 'array-contains', me.uid));
-  unsubChats = onSnapshot(q, (snap) => {
-    chats = snap.docs
-      .map((d) => ({ id: d.id, ...d.data({ serverTimestamps: 'estimate' }) }))
-      .sort((a, b) => toDate(b.lastAt) - toDate(a.lastAt)); // plus récentes en haut
-    checkForNews(snap);
-    syncFriendStatus();
-    renderLists();
-    if (openChatId) {
-      const c = chats.find((x) => x.id === openChatId);
-      if (!c) { closeChat(); toast('Cette conversation a été supprimée.'); }
-      else { renderChatState(c); paintSeen(); markSeen(openChatId); }
-    }
-  }, (err) => {
-    console.error(err);
-    toast('Impossible de charger tes amis.');
-  });
 }
 
 function renderLists() {
@@ -403,23 +404,6 @@ function renderLists() {
 // ---------- Tout le monde : tous les comptes créés ----------
 function chatIdWith(uid) { return [me.uid, uid].sort().join('_'); }
 
-function listenPeople() {
-  const q = query(collection(db, 'users'), orderBy('usernameLower'), limit(500));
-  unsubPeople = onSnapshot(q, (snap) => {
-    people = snap.docs
-      .filter((d) => d.id !== me.uid)
-      .map((d) => ({ uid: d.id, username: d.data().username }));
-    peopleByUid = new Map(people.map((p) => [p.uid, p.username]));
-    renderLists(); // les noms dans les groupes peuvent avoir changé
-    const c = chats.find((x) => x.id === openChatId);
-    if (isGroup(c)) { if (currentMsgs.length) renderMessages(currentMsgs); paintChatStatus(); }
-  }, (err) => {
-    console.error(err);
-    $('noPeople').hidden = false;
-    $('noPeople').textContent = 'Impossible de charger la liste des membres.';
-  });
-}
-
 function renderPeople() {
   const list = $('peopleList');
   if (!me) return;
@@ -459,9 +443,7 @@ function renderPeople() {
         } catch (err) {
           console.error(err);
           b.disabled = false;
-          toast(err.code === 'permission-denied'
-            ? 'Impossible pour le moment. Peut-être que cette personne t’a déjà ajouté : regarde tes demandes.'
-            : friendlyError(err));
+          toast(friendlyError(err));
         }
       };
       li.append(b);
@@ -479,18 +461,8 @@ function renderPeople() {
 $('addForm').username.addEventListener('input', () => { setMsg($('addMsg'), ''); renderPeople(); });
 
 // Envoie une demande d'ami (crée la conversation, en attente d'acceptation)
-async function sendRequest(uid, otherName) {
-  const members = [me.uid, uid].sort();
-  await setDoc(doc(db, 'chats', members.join('_')), {
-    members,
-    names: { [me.uid]: me.username, [uid]: otherName },
-    requestedBy: me.uid,
-    accepted: false,
-    createdAt: serverTimestamp(),
-    lastAt: serverTimestamp(),
-    lastText: '',
-    lastFrom: '',
-  });
+async function sendRequest(uid) {
+  return api.call('request', { to: uid });
 }
 
 // Ajouter un ami avec son pseudo
@@ -504,9 +476,9 @@ $('addForm').addEventListener('submit', async (e) => {
   if (name.toLowerCase() === me.username.toLowerCase()) return setMsg(msg, "C'est toi ça 😄");
 
   try {
-    const snap = await getDoc(doc(db, 'usernames', name.toLowerCase()));
-    if (!snap.exists()) return setMsg(msg, `Personne ne s'appelle « ${name} ».`);
-    const uid = snap.data().uid;
+    const person = people.find((p) => p.username.toLowerCase() === name.toLowerCase());
+    if (!person) return setMsg(msg, `Personne ne s'appelle « ${name} ».`);
+    const uid = person.uid;
     const chatId = chatIdWith(uid);
 
     const existing = chats.find((c) => c.id === chatId);
@@ -519,23 +491,19 @@ $('addForm').addEventListener('submit', async (e) => {
       return setMsg(msg, 'Vous êtes maintenant amis !', true);
     }
 
-    const other = await getDoc(doc(db, 'users', uid));
-    const otherName = other.exists() ? other.data().username : name;
-    await sendRequest(uid, otherName);
+    await sendRequest(uid);
     input.value = '';
     renderPeople();
-    setMsg(msg, `Demande envoyée à ${otherName} !`, true);
+    setMsg(msg, `Demande envoyée à ${person.username} !`, true);
   } catch (err) {
     console.error(err);
-    setMsg(msg, err.code === 'permission-denied'
-      ? 'Impossible pour le moment. Peut-être que cette personne t’a déjà ajouté : regarde tes demandes.'
-      : friendlyError(err));
+    setMsg(msg, friendlyError(err));
   }
 });
 
 async function acceptRequest(c) {
   try {
-    await updateDoc(doc(db, 'chats', c.id), { accepted: true });
+    await api.call('accept', { chatId: c.id });
     toast(`Tu es maintenant ami avec ${otherName(c)} !`);
   } catch (err) {
     console.error(err);
@@ -546,8 +514,8 @@ async function acceptRequest(c) {
 async function removeChat(c, ask = true) {
   if (ask && !confirm(`Retirer ${otherName(c)} de tes amis ? Votre conversation sera supprimée pour vous deux.`)) return;
   try {
-    await deleteDoc(doc(db, 'chats', c.id));
     if (openChatId === c.id) closeChat();
+    await api.call('remove', { chatId: c.id });
   } catch (err) {
     console.error(err);
     toast('Action impossible pour le moment.');
@@ -559,7 +527,7 @@ function openChat(chatId) {
   const c = chats.find((x) => x.id === chatId);
   if (!c) return;
   openChatId = chatId;
-  unsubMessages?.();
+  hasMore = false;
   $('chatEmpty').hidden = true;
   $('chatInner').hidden = false;
   $('app').classList.add('in-chat');
@@ -575,30 +543,56 @@ function openChat(chatId) {
   renderChatState(c);
   renderLists();
 
-  const q = query(collection(db, 'chats', chatId, 'messages'), orderBy('at'), limitToLast(200));
-  unsubMessages = onSnapshot(q, (snap) => {
-    if (openChatId !== chatId) return;
-    renderMessages(snap.docs.map((d) => ({
-      id: d.id,
-      pending: d.metadata.hasPendingWrites,
-      ...d.data({ serverTimestamps: 'estimate' }),
-    })));
-    markRead(chatId, Date.now());
-    markSeen(chatId);
-  }, (err) => {
-    console.error(err);
-    toast('Impossible de charger les messages.');
-  });
+  loadMessages(chatId);
 
   if (matchMedia('(min-width: 761px)').matches) $('sendForm').text.focus();
 }
 
+// Les 50 derniers messages (les nouveaux arrivent ensuite en direct)
+async function loadMessages(chatId) {
+  try {
+    const { msgs, more } = await api.call('messages', { chatId });
+    if (openChatId !== chatId) return;
+    // On garde ceux qui sont encore en train de partir
+    const sending = currentMsgs.filter((m) => m.pending && !msgs.some((x) => x.id === m.id));
+    hasMore = more;
+    renderMessages([...msgs, ...sending]);
+    markRead(chatId);
+    markSeen(chatId);
+  } catch (err) {
+    console.error(err);
+    if (openChatId === chatId && err.code !== 'logged-out') toast('Impossible de charger les messages.');
+  }
+}
+
+// Bouton "Messages plus anciens" en haut de la conversation
+async function loadOlder(btn) {
+  const chatId = openChatId;
+  const first = currentMsgs.find((m) => !m.pending);
+  if (!chatId || !first) return;
+  btn.disabled = true;
+  try {
+    const { msgs, more } = await api.call('messages', { chatId, before: first.id });
+    if (openChatId !== chatId) return;
+    hasMore = more;
+    for (const m of msgs) renderedIds.add(m.id); // pas d'animation pour les anciens
+    const box = $('messages');
+    const height = box.scrollHeight;
+    const top = box.scrollTop;
+    renderMessages([...msgs, ...currentMsgs], { older: true });
+    box.scrollTop = top + (box.scrollHeight - height); // on reste au même endroit
+  } catch (err) {
+    console.error(err);
+    btn.disabled = false;
+    toast('Impossible de charger les messages.');
+  }
+}
+
 function closeChat() {
-  unsubMessages?.(); unsubMessages = null;
   closeReactPicker();
   currentMsgs = [];
   cancelReply();
-  if (openChatId) markRead(openChatId, Date.now());
+  if (openChatId) markRead(openChatId);
   openChatId = null;
   $('app').classList.remove('in-chat');
   $('chatInner').hidden = true;
@@ -672,9 +666,9 @@ function keepBottom() { if (stickToBottom) $('messages').scrollTop = $('messages
 function mediaFor(m) {
   if (mediaCache.has(m.id)) return mediaCache.get(m.id);
   if (m.image) {
-    // Photo rangée dans le message lui-même (pas besoin de Firebase Storage)
+    // Photo réduite par le site avant l'envoi
     const img = document.createElement('img');
-    img.src = m.image.data;
+    img.src = m.image.url;
     img.alt = m.image.name || 'Photo';
     img.className = 'photo';
     img.style.aspectRatio = `${m.image.w} / ${m.image.h}`;
@@ -708,11 +702,19 @@ function mediaFor(m) {
   return el;
 }
 
-function renderMessages(msgs) {
+function renderMessages(msgs, { older = false } = {}) {
   currentMsgs = msgs;
   const box = $('messages');
   const nearBottom = box.scrollHeight - box.scrollTop - box.clientHeight < 120;
   box.replaceChildren();
+  if (hasMore) {
+    const more = document.createElement('button');
+    more.type = 'button';
+    more.className = 'btn ghost tiny load-more';
+    more.textContent = 'Voir les messages plus anciens';
+    more.onclick = () => loadOlder(more);
+    box.append(more);
+  }
   if (!msgs.length) {
     const d = document.createElement('div');
     d.className = 'day';
@@ -791,7 +793,7 @@ function renderMessages(msgs) {
     box.append(b);
   }
   paintSeen();
-  if (nearBottom || msgs.at(-1)?.from === me.uid) { box.scrollTop = box.scrollHeight; stickToBottom = true; }
+  if (!older && (nearBottom || msgs.at(-1)?.from === me.uid)) { box.scrollTop = box.scrollHeight; stickToBottom = true; }
 }
 
 // ---------- Vu / pas encore vu ----------
@@ -865,7 +867,7 @@ function markSeen(chatId) {
   if (!lastTheirs || seenUpTo.get(chatId) === lastTheirs.id) return;
   if (readMs(c, me.uid) >= toDate(lastTheirs.at).getTime()) { seenUpTo.set(chatId, lastTheirs.id); return; }
   seenWriting.add(chatId);
-  updateDoc(doc(db, 'chats', chatId), { [`reads.${me.uid}`]: serverTimestamp() })
+  api.call('seen', { chatId })
     .catch((err) => console.error('vu', err)) // pas de nouvel essai pour ce message (sinon ça tourne en boucle)
     .finally(() => {
       seenUpTo.set(chatId, lastTheirs.id);
@@ -931,9 +933,8 @@ async function react(msgId, emoji) {
   if (!chatId || !m) return;
   const same = m.reactions?.[me.uid] === emoji;
   try {
-    await updateDoc(doc(db, 'chats', chatId, 'messages', msgId), {
-      [`reactions.${me.uid}`]: same ? deleteField() : emoji, // retoucher le même emoji le retire
-    });
+    // retoucher le même emoji le retire
+    await api.call('react', { chatId, msgId, emoji: same ? null : emoji });
   } catch (err) {
     console.error('réaction', err);
     toast('Réaction pas envoyée. Réessaie.');
@@ -1048,7 +1049,7 @@ function quoteFor(r) {
   if (orig?.image) {
     const th = document.createElement('img');
     th.className = 'q-thumb';
-    th.src = orig.image.data;
+    th.src = orig.image.url;
     th.alt = '';
     q.append(th);
   }
@@ -1179,9 +1180,10 @@ document.addEventListener('pointerdown', (e) => {
 messagesBox.addEventListener('scroll', closeReactPicker);
 window.addEventListener('resize', closeReactPicker);
 
-// Envoie un fichier : d'abord dans Firebase Storage, puis un message qui pointe dessus
+// Envoie des photos ou des fichiers : d'abord le fichier, puis un message qui pointe dessus
 let currentUpload = null;
 let uploadCanceled = false;
+const MAX_FILE = 15 * 1024 * 1024; // 15 Mo (pareil que le serveur)
 
 function showUpload(text, pct) {
   $('uploadBar').hidden = false;
@@ -1202,7 +1204,7 @@ async function sendFiles(files) {
   for (let i = 0; i < list.length && !uploadCanceled; i++) {
     const prefix = list.length > 1 ? `(${i + 1}/${list.length}) ` : '';
     const r = i === 0 ? reply : null;
-    // Les photos vont directement dans le message ; le reste passe par Firebase Storage
+    // Les photos sont d'abord réduites ; si le navigateur ne sait pas les lire (ex. HEIC), on les envoie en fichier
     if (fileKind(list[i].type || '') === 'image' && await sendPhoto(chatId, list[i], prefix, r)) continue;
     await sendOneFile(chatId, list[i], prefix, r);
   }
@@ -1210,27 +1212,23 @@ async function sendFiles(files) {
   $('uploadBar').hidden = true;
 }
 
-// ---------- Photos sans Firebase Storage ----------
-// La photo est réduite (1600 px max, JPEG) pour tenir dans un message Firestore (< 1 Mo).
+// ---------- Photos ----------
+// La photo est réduite (1600 px max, JPEG) : plus rapide à envoyer et à afficher.
 const PHOTO_MAX_SIDE = 1600;
-const PHOTO_MAX_CHARS = 850000; // taille max du texte "data:image/..." (la règle accepte 900 000)
+const PHOTO_MAX_BYTES = 1500 * 1024;
+const GIF_MAX_BYTES = 5 * 1024 * 1024;
 
-function readAsDataURL(blob) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result);
-    r.onerror = () => reject(r.error);
-    r.readAsDataURL(blob);
-  });
+function canvasBlob(canvas, quality) {
+  return new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', quality));
 }
 
-// Renvoie { data, w, h } ou lance une erreur si le navigateur ne sait pas lire l'image (ex. HEIC)
+// Renvoie { blob, type, w, h } ou lance une erreur si le navigateur ne sait pas lire l'image (ex. HEIC)
 async function shrinkPhoto(file) {
   const bmp = await createImageBitmap(file); // tourne la photo dans le bon sens tout seul
   try {
     // Petit GIF : on le garde tel quel, sinon il ne bougerait plus
-    if (file.type === 'image/gif' && file.size * 1.37 < PHOTO_MAX_CHARS) {
-      return { data: await readAsDataURL(file), w: bmp.width, h: bmp.height };
+    if (file.type === 'image/gif' && file.size <= GIF_MAX_BYTES) {
+      return { blob: file, type: 'image/gif', w: bmp.width, h: bmp.height };
     }
     let side = PHOTO_MAX_SIDE;
     let quality = 0.85;
@@ -1244,8 +1242,8 @@ async function shrinkPhoto(file) {
       ctx.fillStyle = '#fff'; // les parties transparentes deviennent blanches (le JPEG n'a pas de transparence)
       ctx.fillRect(0, 0, w, h);
       ctx.drawImage(bmp, 0, 0, w, h);
-      const data = canvas.toDataURL('image/jpeg', quality);
-      if (data.length <= PHOTO_MAX_CHARS) return { data, w, h };
+      const blob = await canvasBlob(canvas, quality);
+      if (blob && blob.size <= PHOTO_MAX_BYTES) return { blob, type: 'image/jpeg', w, h };
       if (quality > 0.6) quality -= 0.1;
       else side = Math.round(side * 0.75);
     }
@@ -1255,9 +1253,43 @@ async function shrinkPhoto(file) {
   }
 }
 
+// Un message part : il s'affiche tout de suite (avec la petite horloge), puis ✓ quand le
+// serveur l'a reçu. Sans réseau, il attend et part tout seul quand la connexion revient.
+function sendMessage(chatId, { text = '', blob = null, reply = null, preview = null }) {
+  const mid = newId();
+  const local = { id: mid, from: me.uid, text, at: serverNow(), pending: true };
+  if (reply) local.replyTo = reply;
+  if (preview) Object.assign(local, preview);
+  if (openChatId === chatId) renderMessages([...currentMsgs, local]);
+  return api.call('send', { chatId, mid, text, blob, replyTo: reply?.id ?? null }, { retry: true })
+    .then((m) => { onMsg(chatId, m); return m; })
+    .catch((err) => {
+      if (openChatId === chatId) renderMessages(currentMsgs.filter((x) => x.id !== mid));
+      throw err;
+    });
+}
+
+function uploadOne(chatId, blob, meta, label) {
+  showUpload(`${label}…`, 0);
+  const up = api.upload(chatId, blob, meta, (f) => {
+    if (f == null) showUpload(`${label}…`, null);
+    else showUpload(`${label}… ${Math.round(f * 100)} %`, f * 100);
+  });
+  currentUpload = up;
+  return up.promise.finally(() => { if (currentUpload === up) currentUpload = null; });
+}
+
+function uploadError(err, name) {
+  if (err.code === 'canceled') { uploadCanceled = true; toast('Envoi annulé.'); return; }
+  console.error(err);
+  toast(err.code === 'too-big'
+    ? `« ${name} » est trop lourd (15 Mo maximum).`
+    : `« ${name} » n’a pas pu être envoyé. Réessaie.`);
+}
+
 // Renvoie true si c'est fait (ou si l'erreur a déjà été affichée), false pour essayer en fichier
 async function sendPhoto(chatId, file, prefix, reply) {
-  const name = (file.name || 'photo').slice(0, 200);
+  let name = (file.name || 'photo').slice(0, 200);
   showUpload(`${prefix}Préparation de la photo…`, null);
   let photo;
   try {
@@ -1267,17 +1299,13 @@ async function sendPhoto(chatId, file, prefix, reply) {
     return false; // format inconnu du navigateur : on l'envoie comme un fichier
   }
   if (uploadCanceled) return true;
-  showUpload(`${prefix}Envoi de la photo…`, null);
+  if (photo.type === 'image/jpeg') name = name.replace(/\.[a-z0-9]+$/i, '') + '.jpg';
   try {
-    const batch = writeBatch(db);
-    const data = { from: me.uid, text: '', at: serverTimestamp(), image: { ...photo, name } };
-    if (reply) data.replyTo = reply;
-    batch.set(doc(collection(db, 'chats', chatId, 'messages')), data);
-    batch.update(doc(db, 'chats', chatId), { lastAt: serverTimestamp(), lastText: '📷 Photo', lastFrom: me.uid });
-    await batch.commit();
+    const blobId = await uploadOne(chatId, photo.blob, { kind: 'image', name, type: photo.type, w: photo.w, h: photo.h }, `${prefix}Envoi de la photo`);
+    const preview = { image: { url: URL.createObjectURL(photo.blob), w: photo.w, h: photo.h, name } };
+    await sendMessage(chatId, { blob: blobId, reply, preview });
   } catch (err) {
-    console.error(err);
-    toast(`La photo « ${name} » n’a pas pu être envoyée. Réessaie.`);
+    uploadError(err, name);
   }
   return true;
 }
@@ -1289,50 +1317,25 @@ function openViewer(src, name) {
   $('viewerImg').alt = name || 'Photo';
   const save = $('viewerSave');
   save.href = src;
-  // Une photo rangée dans le message s'enregistre en .jpg (ou .gif…)
-  const ext = src.startsWith('data:image/') ? src.slice(11, src.indexOf(';')).replace('jpeg', 'jpg') : '';
-  save.download = ext ? (name || 'photo').replace(/\.[a-z0-9]+$/i, '') + '.' + ext : (name || '');
+  save.download = name || 'photo.jpg';
   viewer.showModal();
 }
 $('viewerClose').addEventListener('click', () => viewer.close());
 viewer.addEventListener('click', (e) => { if (e.target === viewer || e.target.id === 'viewerImg') viewer.close(); });
 viewer.addEventListener('close', () => { $('viewerImg').removeAttribute('src'); });
 
+// Vidéo, musique, PDF, ... (15 Mo maximum)
 async function sendOneFile(chatId, file, prefix, reply) {
-  const msgRef = doc(collection(db, 'chats', chatId, 'messages'));
-  // Nom de fichier sans caractères gênants pour une adresse
-  const safeName = (file.name || 'fichier').replace(/[\/\\#?\[\]*%]/g, '_').slice(-150);
-  const path = `chats/${chatId}/${msgRef.id}/${safeName}`;
-  const type = file.type || 'application/octet-stream';
   const name = (file.name || 'fichier').slice(0, 200);
-  showUpload(`${prefix}Envoi de ${name}…`, 0);
+  if (file.size > MAX_FILE) { toast(`« ${name} » est trop lourd (15 Mo maximum).`); return; }
+  if (!file.size) { toast(`« ${name} » est vide.`); return; }
+  const type = file.type || 'application/octet-stream';
   try {
-    const task = uploadBytesResumable(fileRef(storage, path), file, { contentType: type });
-    currentUpload = task;
-    task.on('state_changed', (s) => {
-      const pct = s.totalBytes ? (s.bytesTransferred / s.totalBytes) * 100 : 0;
-      showUpload(`${prefix}Envoi de ${name}… ${Math.round(pct)} % (${prettySize(s.totalBytes)})`, pct);
-    });
-    await task;
-    const url = await getDownloadURL(task.snapshot.ref);
-    const fileInfo = { url, path, name, type, size: file.size };
-    const batch = writeBatch(db);
-    const data = { from: me.uid, text: '', at: serverTimestamp(), file: fileInfo };
-    if (reply) data.replyTo = reply;
-    batch.set(msgRef, data);
-    batch.update(doc(db, 'chats', chatId), {
-      lastAt: serverTimestamp(),
-      lastText: fileLabel(fileInfo),
-      lastFrom: me.uid,
-    });
-    await batch.commit();
+    const blobId = await uploadOne(chatId, file, { kind: 'file', name, type }, `${prefix}Envoi de ${name} (${prettySize(file.size)})`);
+    const preview = { file: { url: URL.createObjectURL(file), name, type, size: file.size } };
+    await sendMessage(chatId, { blob: blobId, reply, preview });
   } catch (err) {
-    if (err.code === 'storage/canceled') { uploadCanceled = true; toast('Envoi annulé.'); return; }
-    console.error(err);
-    // Firebase Storage pas activé sur le projet : seules les photos passent
-    toast(/^storage\/(unauthorized|unknown|bucket-not-found|project-not-found)$/.test(err.code || '')
-      ? `Pour l’instant on peut envoyer des photos, mais pas « ${name} » (vidéos et fichiers pas encore possibles).`
-      : `« ${name} » n’a pas pu être envoyé. Réessaie.`);
+    uploadError(err, name);
   }
 }
 
@@ -1396,16 +1399,7 @@ $('sendForm').addEventListener('submit', async (e) => {
   autoGrow();
   cancelReply();
   try {
-    const batch = writeBatch(db);
-    const data = { from: me.uid, text, at: serverTimestamp() };
-    if (reply) data.replyTo = reply;
-    batch.set(doc(collection(db, 'chats', chatId, 'messages')), data);
-    batch.update(doc(db, 'chats', chatId), {
-      lastAt: serverTimestamp(),
-      lastText: text.length > 80 ? text.slice(0, 80) + '…' : text,
-      lastFrom: me.uid,
-    });
-    await batch.commit();
+    await sendMessage(chatId, { text, reply });
   } catch (err) {
     console.error(err);
     textarea.value = text;
@@ -1483,20 +1477,9 @@ function openNewGroup() {
     create.disabled = true;
     setMsg(msg, '');
     try {
-      const id = 'g_' + doc(collection(db, 'chats')).id;
-      await setDoc(doc(db, 'chats', id), {
-        group: true,
-        title,
-        members: [me.uid, ...uids],
-        createdBy: me.uid,
-        accepted: true,
-        createdAt: serverTimestamp(),
-        lastAt: serverTimestamp(),
-        lastText: '',
-        lastFrom: '',
-      });
+      const { chatId } = await api.call('createGroup', { title, members: uids });
       groupDialog.close();
-      openChat(id);
+      openChat(chatId);
       toast(`Groupe « ${title} » créé !`);
     } catch (err) {
       console.error(err);
@@ -1526,7 +1509,7 @@ function openGroupInfo(chatId) {
     if (!title) { setMsg(msg, 'Le nom ne peut pas être vide.'); return; }
     if (title === c.title) return;
     try {
-      await updateDoc(doc(db, 'chats', c.id), { title });
+      await api.call('rename', { chatId: c.id, title });
       toast('Groupe renommé.');
     } catch (err) { console.error(err); setMsg(msg, 'Impossible de renommer le groupe.'); }
   };
@@ -1555,7 +1538,7 @@ function openGroupInfo(chatId) {
     if (c.members.length + uids.length > GROUP_MAX) { setMsg(msg, `${GROUP_MAX} personnes maximum dans un groupe.`); return; }
     add.disabled = true;
     try {
-      await updateDoc(doc(db, 'chats', c.id), { members: arrayUnion(...uids) });
+      await api.call('addMembers', { chatId: c.id, uids });
       toast(uids.length > 1 ? 'Amis ajoutés au groupe !' : 'Ami ajouté au groupe !');
       openGroupInfo(c.id); // on remet la liste à jour
     } catch (err) {
@@ -1593,8 +1576,7 @@ async function leaveGroup(c) {
   groupDialog.close();
   if (openChatId === c.id) closeChat();
   try {
-    if (last) await deleteDoc(doc(db, 'chats', c.id));
-    else await updateDoc(doc(db, 'chats', c.id), { members: arrayRemove(me.uid) });
+    await api.call('leave', { chatId: c.id });
     toast(`Tu as quitté « ${chatTitle(c)} ».`);
   } catch (err) {
     console.error(err);
@@ -1607,7 +1589,7 @@ async function deleteGroup(c) {
   groupDialog.close();
   if (openChatId === c.id) closeChat();
   try {
-    await deleteDoc(doc(db, 'chats', c.id));
+    await api.call('remove', { chatId: c.id });
     toast('Groupe supprimé.');
   } catch (err) {
     console.error(err);
@@ -1634,67 +1616,26 @@ document.addEventListener('keydown', (e) => {
   if (openChatId) closeChat();
 });
 
-// ---------- Qui est en ligne ? (Firebase Realtime Database : status/{uid}) ----------
-// Quand l'onglet se ferme ou que le réseau coupe, Firebase nous passe "hors ligne" tout seul.
-let unsubConnected = null;
-let unsubOffset = null;
+// ---------- Qui est en ligne ? ----------
+// Le serveur le sait tout seul : tu es "en ligne" tant que Papote est ouvert (la connexion en direct).
+// Quand l'onglet se ferme ou que le réseau coupe, il te passe "hors ligne" et le dit à tes amis.
 let awayTimer = null;
-let serverOffset = 0;              // écart entre l'horloge de l'ordi et celle de Firebase
 const friendStatus = new Map();    // uid -> { online, lastSeen }
-const statusSubs = new Map();      // uid -> arrêter d'écouter
-
-function myStatusRef() { return dbRef(rtdb, `status/${me.uid}`); }
-function setMyStatus(online) {
-  if (!me) return Promise.resolve();
-  return dbSet(myStatusRef(), { online, lastSeen: dbNow() }).catch((err) => console.error('présence', err));
-}
-
-function startPresence() {
-  unsubOffset = onValue(dbRef(rtdb, '.info/serverTimeOffset'), (s) => { serverOffset = s.val() || 0; });
-  unsubConnected = onValue(dbRef(rtdb, '.info/connected'), async (snap) => {
-    if (snap.val() !== true || !me) return;
-    try {
-      await onDisconnect(myStatusRef()).set({ online: false, lastSeen: dbNow() });
-      await setMyStatus(true);
-      if (document.visibilityState !== 'visible') goAwaySoon();
-    } catch (err) { console.error('présence', err); }
-  });
-}
 
 // Onglet caché pendant 2 minutes = plus "en ligne"
 function goAwaySoon() {
   clearTimeout(awayTimer);
-  awayTimer = setTimeout(() => setMyStatus(false), 2 * 60 * 1000);
+  awayTimer = setTimeout(() => { if (me) api.call('away').catch(() => {}); }, 2 * 60 * 1000);
 }
 document.addEventListener('visibilitychange', () => {
   if (!me) return;
-  if (document.visibilityState === 'visible') { clearTimeout(awayTimer); setMyStatus(true); }
+  if (document.visibilityState === 'visible') { clearTimeout(awayTimer); api.call('back').catch(() => {}); }
   else goAwaySoon();
 });
 
 function stopPresence() {
-  unsubConnected?.(); unsubConnected = null;
-  unsubOffset?.(); unsubOffset = null;
   clearTimeout(awayTimer);
-  statusSubs.forEach((stop) => stop());
-  statusSubs.clear();
   friendStatus.clear();
-}
-
-// Écoute le statut de chaque ami (et arrête pour ceux qui ne le sont plus)
-function syncFriendStatus() {
-  const uids = new Set(chats.filter((c) => c.accepted && !isGroup(c)).map(otherUid));
-  for (const [uid, stop] of statusSubs) {
-    if (!uids.has(uid)) { stop(); statusSubs.delete(uid); friendStatus.delete(uid); }
-  }
-  for (const uid of uids) {
-    if (statusSubs.has(uid)) continue;
-    statusSubs.set(uid, onValue(dbRef(rtdb, `status/${uid}`), (s) => {
-      friendStatus.set(uid, s.val());
-      renderLists();
-      paintChatStatus();
-    }, (err) => console.error('statut', err)));
-  }
 }
 
 function isOnline(uid) { return !!friendStatus.get(uid)?.online; }
@@ -1817,36 +1758,31 @@ async function showNotif(title, body, chatId) {
   }
 }
 
-// Appelé par listenChats pour chaque conversation qui change
+// Appelé pour chaque conversation qui arrive ou qui change (son + notification)
 let chatsLoaded = false;
 const knownLastAt = new Map();
-function checkForNews(snap) {
-  for (const ch of snap.docChanges()) {
-    const id = ch.doc.id;
-    if (ch.type === 'removed') { knownLastAt.delete(id); continue; }
-    const c = { id, ...ch.doc.data({ serverTimestamps: 'estimate' }) };
-    const at = toDate(c.lastAt).getTime();
-    const prev = knownLastAt.get(id);
-    knownLastAt.set(id, at);
-    if (!chatsLoaded || ch.doc.metadata.hasPendingWrites || notifPref() === 'off') continue;
+function noticeChat(c) {
+  const known = knownLastAt.has(c.id);
+  const prev = knownLastAt.get(c.id);
+  const at = c.lastAt || 0;
+  knownLastAt.set(c.id, at);
+  if (!chatsLoaded || notifPref() === 'off') return;
 
-    if (ch.type === 'added' && isGroup(c)) {
-      if (c.createdBy === me.uid) continue;
-      playDing();
-      showNotif('Nouveau groupe', `Tu as été ajouté au groupe « ${chatTitle(c)} »`, id);
-    } else if (ch.type === 'added' && !c.accepted && c.requestedBy !== me.uid) {
-      playDing();
-      showNotif('Nouvelle demande d’ami', `${otherName(c)} veut être ton ami`, null);
-    } else if (c.accepted && c.lastText && c.lastFrom && c.lastFrom !== me.uid && prev !== undefined && at > prev) {
-      // Pas besoin de prévenir si tu as déjà la conversation sous les yeux
-      const watching = openChatId === id && document.visibilityState === 'visible' && document.hasFocus();
-      if (watching) continue;
-      playDing();
-      if (isGroup(c)) showNotif(chatTitle(c), `${userName(c.lastFrom)} : ${c.lastText}`, id);
-      else showNotif(otherName(c), c.lastText, id);
-    }
+  if (!known && isGroup(c)) {
+    if (c.createdBy === me.uid) return;
+    playDing();
+    showNotif('Nouveau groupe', `Tu as été ajouté au groupe « ${chatTitle(c)} »`, c.id);
+  } else if (!known && !c.accepted && c.requestedBy !== me.uid) {
+    playDing();
+    showNotif('Nouvelle demande d’ami', `${otherName(c)} veut être ton ami`, null);
+  } else if (c.accepted && c.lastText && c.lastFrom && c.lastFrom !== me.uid && known && at > prev) {
+    // Pas besoin de prévenir si tu as déjà la conversation sous les yeux
+    const watching = openChatId === c.id && document.visibilityState === 'visible' && document.hasFocus();
+    if (watching) return;
+    playDing();
+    if (isGroup(c)) showNotif(chatTitle(c), `${userName(c.lastFrom)} : ${c.lastText}`, c.id);
+    else showNotif(otherName(c), c.lastText, c.id);
   }
-  chatsLoaded = true;
 }
 
 refreshNotifUI();
@@ -1967,7 +1903,7 @@ function setPrefs(change) {
   if (!me) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    updateDoc(doc(db, 'users', me.uid), { prefs: p }).catch((err) => console.error('prefs', err));
+    api.call('prefs', { prefs: p }).catch((err) => console.error('prefs', err));
   }, 600);
 }
 
@@ -1988,3 +1924,4 @@ settings.querySelectorAll('[data-close-settings]').forEach((b) => b.addEventList
 settings.addEventListener('click', (e) => { if (e.target === settings) settings.close(); });
 
 refreshSettingsUI();
+boot();

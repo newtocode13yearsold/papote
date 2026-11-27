@@ -1,0 +1,24 @@
+// Papote sur Cloudflare
+// - "public/" : le site (servi directement par Cloudflare, gratuit et illimité)
+// - src/index.js : le serveur (comptes, amis, messages en direct, photos)
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "papote",
+  "main": "src/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public"
+  },
+  "durable_objects": {
+    "bindings": [
+      // Le "cerveau" : comptes, amis, groupes, messages, qui est en ligne
+      { "name": "PAPOTE", "class_name": "Papote" },
+      // Les photos et fichiers : un coffre par conversation
+      { "name": "BLOBS", "class_name": "BlobStore" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Papote", "BlobStore"] }
+  ],
+  "observability": { "enabled": true }
+}

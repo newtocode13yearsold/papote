@@ -1,9 +1,9 @@
 // Service worker de Papote :
 // - permet d'installer Papote comme une application (et de l'ouvrir même sans réseau)
 // - affiche les notifications (obligatoire sur téléphone Android) et ouvre la bonne conversation au clic.
-const CACHE = 'papote-v1';
+const CACHE = 'papote-v2';
 const SHELL = [
-  './', 'style.css', 'app.js', 'theme-boot.js', 'firebase-config.js', 'manifest.webmanifest',
+  './', 'style.css', 'app.js', 'api.js', 'theme-boot.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 
@@ -26,7 +26,10 @@ self.addEventListener('activate', (e) => {
 // Toujours la dernière version du site quand il y a du réseau ; sinon, celle gardée en cache.
 self.addEventListener('fetch', (e) => {
   const req = e.request;
-  if (req.method !== 'GET' || new URL(req.url).origin !== self.location.origin) return;
+  const url = new URL(req.url);
+  if (req.method !== 'GET' || url.origin !== self.location.origin) return;
+  // Le serveur (/api/...) : jamais gardé en cache ici (les photos ont déjà leur propre cache)
+  if (url.pathname.startsWith('/api/')) return;
   e.respondWith((async () => {
     try {
       const res = await fetch(req);

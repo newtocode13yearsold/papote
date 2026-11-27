@@ -224,6 +224,7 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 /* ✓ envoyé / ✓✓ vu */
 .bubble time .ticks { display: inline-flex; vertical-align: -3px; margin-left: 3px; }
 .bubble time .ticks svg { width: 15px; height: 15px; stroke-width: 2.2; }
+.load-more { align-self: center; margin: 4px 0 8px; }
 .seen-label { align-self: flex-end; font-size: 12px; color: var(--muted); margin: 0 6px 2px; animation: pop .15s ease-out; }
 
 /* Réactions emoji */

@@ -73,20 +73,6 @@
     </div>
   </main>
 
-  <!-- Écran : choisir un pseudo (compte créé mais sans pseudo) -->
-  <main id="pickScreen" class="screen center" hidden>
-    <form id="pickForm" class="card auth-card form">
-      <h2>Choisis ton pseudo</h2>
-      <p class="tagline">C'est avec ce pseudo que tes amis vont te trouver.</p>
-      <label>Pseudo
-        <input type="text" name="username" required minlength="3" maxlength="20" pattern="[A-Za-z0-9_.]{3,20}" placeholder="ex. thomas_14">
-      </label>
-      <button class="btn primary" type="submit">Valider</button>
-      <button class="link" type="button" data-logout>Se déconnecter</button>
-      <p id="pickMsg" class="msg" role="status"></p>
-    </form>
-  </main>
-
   <!-- Écran : l'application -->
   <div id="app" class="screen app" hidden>
     <aside class="sidebar" id="sidebar">
