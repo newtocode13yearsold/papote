@@ -4,7 +4,7 @@
 (function () {
   var DEFAULT = { theme: 'auto', accent: '#6d4aff', wallpaper: 'none', textSize: 'm' };
   var THEMES = ['auto', 'light', 'dark'];
-  var WALLS = ['none', 'dots', 'grid', 'gradient', 'stars'];
+  var WALLS = ['none', 'dots', 'grid', 'gradient', 'stars', 'hearts', 'waves', 'sunset', 'ocean', 'forest', 'candy', 'night'];
   var SIZES = ['s', 'm', 'l'];
   var KEY = 'papote_prefs';
   var mq = window.matchMedia('(prefers-color-scheme: dark)');

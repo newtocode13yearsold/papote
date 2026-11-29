@@ -198,6 +198,16 @@ export const api = {
     if (!r.ok) throw new ApiError(data.error || 'server');
     return data;
   },
+  // Envoyer une petite image (sticker, fond d'écran) : POST path -> réponse JSON
+  async postImage(path, blob) {
+    let r;
+    try {
+      r = await fetch(path, { method: 'POST', body: blob, headers: { 'Content-Type': blob.type }, credentials: 'same-origin' });
+    } catch { throw new ApiError('network'); }
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new ApiError(data.error || 'server');
+    return data;
+  },
   // Chercher des GIF -> [{ url, w, h, title }]
   async gifs(q) {
     let r;

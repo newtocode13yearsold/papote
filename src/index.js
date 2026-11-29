@@ -24,7 +24,8 @@ const SESSION_DAYS = 60;
 const COOKIE = 'papote_session';
 
 const THEMES = ['auto', 'light', 'dark'];
-const WALLS = ['none', 'dots', 'grid', 'gradient', 'stars'];
+const WALLS = ['none', 'dots', 'grid', 'gradient', 'stars', 'hearts', 'waves', 'sunset', 'ocean', 'forest', 'candy', 'night'];
+const STATUS_MAX = 40;
 const SIZES = ['s', 'm', 'l'];
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 // Types que le navigateur peut afficher directement ; tout le reste est téléchargé
@@ -132,12 +133,12 @@ export class Papote extends DurableObject {
     this.key = null; // clé pour signer les sessions (gardée en mémoire)
     this.vapid = null; // clés pour les notifications push
     this.origin = null; // l'adresse du site (pour les liens dans les emails et les notifications)
-    ctx.blockConcurrencyWhile(async () => { this.migrate(); await this.loadVapid(); });
+    ctx.blockConcurrencyWhile(async () => { this.migrateSchema(); await this.loadVapid(); });
     // "ping" -> "pong" sans réveiller l'objet (gratuit) : garde la connexion en vie
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
-  migrate() {
+  migrateSchema() {
     const s = this.sql;
     s.exec(`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`);
     s.exec(`CREATE TABLE IF NOT EXISTS users (
@@ -217,6 +218,30 @@ export class Papote extends DurableObject {
     s.exec(`CREATE INDEX IF NOT EXISTS push_uid ON push_subs(uid)`);
     // "Mot de passe oublié" : un lien valable 1 heure
     s.exec(`CREATE TABLE IF NOT EXISTS resets (token_hash TEXT PRIMARY KEY, uid TEXT NOT NULL, exp INTEGER NOT NULL)`);
+    // Humeur sous le pseudo, conversations en silencieux, fonds d'écran perso par conversation
+    this.addColumn('users', 'status', 'TEXT');
+    this.addColumn('users', 'muted', 'TEXT');
+    this.addColumn('users', 'walls', 'TEXT');
+    // Sondages, messages éphémères, photos à voir une fois, messages transférés, stickers
+    this.addColumn('messages', 'poll', 'TEXT');
+    this.addColumn('messages', 'expires_at', 'INTEGER');
+    this.addColumn('messages', 'once', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('messages', 'fwd', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('messages', 'sticker', 'TEXT');
+    this.addColumn('chats', 'ephemeral', 'INTEGER NOT NULL DEFAULT 0');
+    s.exec(`CREATE INDEX IF NOT EXISTS messages_expires ON messages(expires_at) WHERE expires_at IS NOT NULL`);
+    s.exec(`CREATE TABLE IF NOT EXISTS votes (msg_id TEXT NOT NULL, uid TEXT NOT NULL, opt INTEGER NOT NULL, PRIMARY KEY (msg_id, uid))`);
+    s.exec(`CREATE TABLE IF NOT EXISTS views (msg_id TEXT NOT NULL, uid TEXT NOT NULL, PRIMARY KEY (msg_id, uid))`);
+    // Messages cachés "pour moi"
+    s.exec(`CREATE TABLE IF NOT EXISTS hidden (uid TEXT NOT NULL, msg_id TEXT NOT NULL, chat_id TEXT NOT NULL, PRIMARY KEY (uid, msg_id))`);
+    // Personnes bloquées
+    s.exec(`CREATE TABLE IF NOT EXISTS blocks (uid TEXT NOT NULL, other TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uid, other))`);
+    // Ma collection de stickers (faits avec mes images)
+    s.exec(`CREATE TABLE IF NOT EXISTS stickers (
+      id TEXT PRIMARY KEY, uid TEXT NOT NULL, type TEXT NOT NULL, w INTEGER NOT NULL, h INTEGER NOT NULL,
+      removed INTEGER NOT NULL DEFAULT 0, at INTEGER NOT NULL
+    )`);
+    s.exec(`CREATE INDEX IF NOT EXISTS stickers_uid ON stickers(uid)`);
   }
 
   addColumn(table, col, def) {
@@ -344,8 +369,129 @@ export class Papote extends DurableObject {
     return { avatar: ver };
   }
   sendPerson(uid) {
-    const u = this.one('SELECT uid, username, avatar FROM users WHERE uid = ?', uid);
+    const u = this.one('SELECT uid, username, avatar, status FROM users WHERE uid = ?', uid);
     if (u) this.sendAll({ t: 'person', person: u });
+  }
+
+  // Notification d'un nouveau message (sauf conversations en silencieux, sauf si on est mentionné)
+  notifyMessage(uid, c, members, text, last, media) {
+    const sender = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
+    const preview = media && text ? `${last} · ${cut(text, 80)}` : last;
+    const others = members.filter((u) => u !== uid);
+    if (!others.length) return;
+    // @pseudo (ou @tous) dans un groupe
+    const mentioned = new Set();
+    if (c.is_group && text.includes('@')) {
+      const names = [...text.matchAll(/@([A-Za-z0-9_.]{3,20})/g)].map((m) => m[1].toLowerCase().replace(/\.+$/, ''));
+      const all = /@(tous|all|everyone)\b/i.test(text);
+      for (const u of this.all(`SELECT uid, username_lower FROM users WHERE uid IN (${others.map(() => '?').join(',')})`, ...others)) {
+        if (all || names.includes(u.username_lower)) mentioned.add(u.uid);
+      }
+    }
+    const normal = others.filter((u) => !mentioned.has(u) && !this.mutedOf(u).includes(c.id));
+    if (normal.length) {
+      this.notify(normal, c.is_group
+        ? { title: c.title || 'Groupe', body: `${sender} : ${preview}`, chatId: c.id, tag: c.id }
+        : { title: sender, body: preview, chatId: c.id, tag: c.id });
+    }
+    if (mentioned.size) {
+      this.notify([...mentioned], { title: `${sender} t'a mentionné dans ${c.title || 'un groupe'}`, body: preview, chatId: c.id, tag: c.id });
+    }
+  }
+
+  // ---------- Bloquer / silencieux / fonds perso ----------
+  isBlocked(a, b) {
+    return !!this.one('SELECT 1 AS x FROM blocks WHERE (uid = ? AND other = ?) OR (uid = ? AND other = ?)', a, b, b, a);
+  }
+  blocksOf(uid) { return this.all('SELECT other FROM blocks WHERE uid = ?', uid).map((r) => r.other); }
+  jsonList(uid, col) {
+    const row = this.one(`SELECT ${col} AS v FROM users WHERE uid = ?`, uid);
+    try { const p = JSON.parse(row?.v || '[]'); return Array.isArray(p) ? p : []; } catch { return []; }
+  }
+  mutedOf(uid) { return this.jsonList(uid, 'muted'); }
+  wallsOf(uid) {
+    const row = this.one('SELECT walls FROM users WHERE uid = ?', uid);
+    try { const w = JSON.parse(row?.walls || '{}'); return w && typeof w === 'object' && !Array.isArray(w) ? w : {}; } catch { return {}; }
+  }
+  setChatWall(uid, chatId, ver) {
+    if (!this.isMember(chatId, uid)) return { error: 'refused' };
+    const walls = this.wallsOf(uid);
+    for (const id of Object.keys(walls)) if (!this.isMember(id, uid)) delete walls[id];
+    if (ver) walls[chatId] = ver; else delete walls[chatId];
+    must(Object.keys(walls).length <= 50, 'too-many');
+    this.sql.exec('UPDATE users SET walls = ? WHERE uid = ?', JSON.stringify(walls), uid);
+    this.sendTo([uid], { t: 'walls', walls });
+    return { walls };
+  }
+  canSetWall(uid, chatId) { return this.isMember(chatId, uid); }
+
+  // ---------- Stickers ----------
+  addSticker(uid, { type, w, h }) {
+    if (!['image/png', 'image/webp', 'image/gif', 'image/jpeg'].includes(type)) return { error: 'invalid' };
+    if (!Number.isInteger(w) || !Number.isInteger(h) || w < 1 || h < 1 || w > 1024 || h > 1024) return { error: 'invalid' };
+    const n = this.one('SELECT COUNT(*) AS n FROM stickers WHERE uid = ? AND removed = 0', uid).n;
+    if (n >= 60) return { error: 'too-many-stickers' };
+    if (!this.hit(`sticker:${uid}`, 100, DAY)) return { error: 'too-many' };
+    const id = randomId(24);
+    this.sql.exec('INSERT INTO stickers (id, uid, type, w, h, at) VALUES (?, ?, ?, ?, ?, ?)', id, uid, type, w, h, Date.now());
+    const stickers = this.stickersOf(uid);
+    this.sendTo([uid], { t: 'stickers', stickers });
+    return { id, stickers };
+  }
+  stickersOf(uid) {
+    return this.all('SELECT id, w, h FROM stickers WHERE uid = ? AND removed = 0 ORDER BY at DESC', uid);
+  }
+
+  // Avant de montrer une photo/un fichier : faut être dans la conversation.
+  // Photo "à voir une fois" : chaque personne ne peut l'ouvrir qu'une fois (pas celui qui l'a envoyée).
+  blobAccess(uid, chatId, blobId) {
+    if (!this.isMember(chatId, uid)) return { ok: false };
+    const m = this.one('SELECT id, from_uid, once FROM messages WHERE blob_id = ? AND chat_id = ?', blobId, chatId);
+    if (!m || !m.once) return { ok: true };
+    if (m.from_uid === uid) return { ok: false, gone: true };
+    if (this.one('SELECT 1 AS x FROM views WHERE msg_id = ? AND uid = ?', m.id, uid)) return { ok: false, gone: true };
+    this.sql.exec('INSERT INTO views (msg_id, uid) VALUES (?, ?)', m.id, uid);
+    this.sendUpdates(chatId, m.id);
+    // Tout le monde l'a vue : on l'efface pour de bon
+    const others = this.memberUids(chatId).filter((u) => u !== m.from_uid);
+    const seen = this.all('SELECT uid FROM views WHERE msg_id = ?', m.id).map((r) => r.uid);
+    const last = others.every((u) => seen.includes(u));
+    if (last) this.sql.exec('DELETE FROM blobs WHERE id = ?', blobId);
+    return { ok: true, once: true, last };
+  }
+
+  // ---------- Messages éphémères : on efface ceux qui ont expiré ----------
+  scheduleExpiry() {
+    const next = this.one('SELECT MIN(expires_at) AS t FROM messages WHERE expires_at IS NOT NULL')?.t;
+    if (!next) return;
+    this.ctx.storage.getAlarm().then((cur) => {
+      if (!cur || cur > next) return this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
+    }).catch((err) => console.error('alarm', err));
+  }
+  async alarm() {
+    const now = Date.now();
+    const rows = this.all('SELECT id, chat_id, blob_id FROM messages WHERE expires_at IS NOT NULL AND expires_at <= ? LIMIT 500', now);
+    const chats = new Set();
+    for (const r of rows) {
+      this.wipeMessage(r);
+      chats.add(r.chat_id);
+      this.sendTo(this.memberUids(r.chat_id), { t: 'msgGone', chatId: r.chat_id, id: r.id });
+    }
+    for (const id of chats) { this.refreshLast(id); this.pushChat(id); }
+    this.scheduleExpiry();
+  }
+  // Efface vraiment un message (et sa photo)
+  wipeMessage(r) {
+    this.sql.exec('DELETE FROM reactions WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM votes WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM views WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM hidden WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM messages WHERE id = ?', r.id);
+    this.sql.exec(`UPDATE messages SET reply_text = '⏱️ Message disparu' WHERE reply_id = ? AND chat_id = ?`, r.id, r.chat_id);
+    if (r.blob_id) {
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
+      this.env.BLOBS.getByName(r.chat_id).del(r.blob_id).catch((err) => console.error('blob', err));
+    }
   }
 
   // ---------- Requêtes SQL ----------
@@ -456,8 +602,16 @@ export class Papote extends DurableObject {
     const salt = randomId(16);
     const hash = await pwHash(salt, key);
     // À partir d'ici, plus d'attente
-    // Déjà un compte ici avec cet email (et un autre mot de passe) : on ne touche à rien
-    if (this.one('SELECT 1 AS x FROM users WHERE email = ?', email)) return { error: 'bad-credentials' };
+    const existing = this.one('SELECT uid, username, pw_hash FROM users WHERE email = ?', email);
+    if (existing) {
+      // Compte recopié de l'ancienne version, sans mot de passe pour l'instant : on lui donne celui-ci
+      if (existing.pw_hash === '') {
+        this.sql.exec('UPDATE users SET pw_salt = ?, pw_hash = ? WHERE uid = ?', salt, hash, existing.uid);
+        return { uid: existing.uid, username: existing.username, ...(await this.newSession(existing.uid)) };
+      }
+      // Déjà un compte ici avec cet email (et un autre mot de passe) : on ne touche à rien
+      return { error: 'bad-credentials' };
+    }
     let base = USERNAME_RE.test(wanted) ? wanted : email.split('@')[0].replace(/[^A-Za-z0-9_.]/g, '').slice(0, 16);
     if (base.length < 3) base = (base + 'ami').slice(0, 3);
     let username = base;
@@ -471,6 +625,152 @@ export class Papote extends DurableObject {
     );
     this.sendAll({ t: 'person', person: { uid, username, avatar: null } });
     return { uid, username, ...(await this.newSession(uid)) };
+  }
+
+  // Recopie tout ce qu'il y avait dans l'ancienne version (Firebase) : comptes, amis, conversations,
+  // messages, réactions, réponses, photos. On peut le relancer : rien n'est copié deux fois.
+  // Les comptes recopiés n'ont pas encore de mot de passe : il est repris à la première connexion.
+  async importFirebase(data) {
+    const users = Array.isArray(data?.users) ? data.users : [];
+    const chats = Array.isArray(data?.chats) ? data.chats : [];
+    const messages = Array.isArray(data?.messages) ? data.messages : [];
+    const stats = { usersNew: 0, usersKept: 0, chats: 0, messages: 0, photos: 0 };
+    const num = (v, d) => (Number.isFinite(Number(v)) ? Math.round(Number(v)) : d);
+
+    // 1) Les comptes : retrouvés par leur email, sinon créés
+    const uidOf = new Map();
+    for (const u of users) {
+      const email = String(u.email || '').trim().toLowerCase();
+      if (!EMAIL_RE.test(email) || !/^[A-Za-z0-9]{1,128}$/.test(u.fbUid || '')) continue;
+      const prefs = u.prefs && typeof u.prefs === 'object' ? JSON.stringify(u.prefs) : null;
+      const found = this.one('SELECT uid, prefs FROM users WHERE email = ?', email);
+      if (found) {
+        uidOf.set(u.fbUid, found.uid);
+        if (!found.prefs && prefs) this.sql.exec('UPDATE users SET prefs = ? WHERE uid = ?', prefs, found.uid);
+        stats.usersKept++;
+        continue;
+      }
+      const wanted = String(u.username || '');
+      let base = USERNAME_RE.test(wanted) ? wanted : email.split('@')[0].replace(/[^A-Za-z0-9_.]/g, '').slice(0, 16);
+      if (base.length < 3) base = (base + 'ami').slice(0, 3);
+      let username = base;
+      for (let i = 2; this.one('SELECT 1 AS x FROM users WHERE username_lower = ?', username.toLowerCase()); i++) {
+        username = `${base.slice(0, 19 - String(i).length)}_${i}`;
+      }
+      const uid = randomId(20);
+      this.sql.exec(
+        "INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, prefs, created_at) VALUES (?, ?, ?, ?, '', '', ?, ?)",
+        uid, email, username, username.toLowerCase(), prefs, num(u.createdAt, Date.now()),
+      );
+      uidOf.set(u.fbUid, uid);
+      stats.usersNew++;
+    }
+
+    // 2) Les conversations
+    const chatOf = new Map();
+    for (const c of chats) {
+      const mem = (Array.isArray(c.members) ? c.members : []).map((f) => uidOf.get(f)).filter(Boolean);
+      if (mem.length < 2) continue;
+      let id;
+      if (c.group) {
+        const g = String(c.fbId || '').replace(/[^A-Za-z0-9]/g, '').slice(0, 20);
+        if (g.length !== 20) continue;
+        id = 'g_' + g;
+      } else {
+        if (mem.length !== 2) continue;
+        id = [...mem].sort().join('_');
+      }
+      if (!CHAT_RE.test(id)) continue;
+      chatOf.set(c.fbId, id);
+      const createdAt = num(c.createdAt, Date.now());
+      if (!this.one('SELECT 1 AS x FROM chats WHERE id = ?', id)) {
+        this.sql.exec(
+          'INSERT INTO chats (id, is_group, title, created_by, requested_by, accepted, created_at, last_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+          id, c.group ? 1 : 0, c.group ? cut(String(c.title || 'Groupe'), 40) : null,
+          c.group ? uidOf.get(c.createdBy) || mem[0] : null,
+          c.group ? null : uidOf.get(c.requestedBy) || mem[0],
+          c.accepted || c.group ? 1 : 0, createdAt, createdAt,
+        );
+      } else if (c.accepted) {
+        this.sql.exec('UPDATE chats SET accepted = 1, created_at = MIN(created_at, ?) WHERE id = ?', createdAt, id);
+      }
+      for (const f of c.members) {
+        const uid = uidOf.get(f);
+        if (!uid) continue;
+        const read = num(c.reads?.[f], 0);
+        this.sql.exec('INSERT OR IGNORE INTO members (chat_id, uid) VALUES (?, ?)', id, uid);
+        this.sql.exec('UPDATE members SET read_at = MAX(read_at, ?) WHERE chat_id = ? AND uid = ?', read, id, uid);
+      }
+      stats.chats++;
+    }
+
+    // 3) Les photos d'abord (elles vont dans le coffre de chaque conversation)
+    const photos = [];
+    for (const m of messages) {
+      const chatId = chatOf.get(m.chat);
+      if (!chatId || !ID_RE.test(m.id || '') || !m.image?.b64) continue;
+      const blobId = 'fb' + m.id;
+      if (!ID_RE.test(blobId) || this.one('SELECT 1 AS x FROM blobs WHERE id = ?', blobId)) continue;
+      let bytes;
+      try { bytes = Uint8Array.from(atob(m.image.b64), (ch) => ch.charCodeAt(0)); } catch { continue; }
+      const type = IMAGE_TYPES.includes(m.image.type) ? m.image.type : 'image/jpeg';
+      const name = cut(String(m.image.name || 'photo.jpg'), 120);
+      await this.env.BLOBS.getByName(chatId).put(blobId, type, name, bytes.buffer);
+      photos.push({ blobId, chatId, from: uidOf.get(m.from), type, name, size: bytes.length, w: num(m.image.w, 1), h: num(m.image.h, 1), at: num(m.at, Date.now()) });
+    }
+    // À partir d'ici, plus d'attente : tout est écrit d'un coup
+    for (const p of photos) {
+      if (!p.from) continue;
+      this.sql.exec(
+        'INSERT OR IGNORE INTO blobs (id, chat_id, uploader, kind, type, name, size, w, h, used, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+        p.blobId, p.chatId, p.from, 'image', p.type, p.name, p.size, p.w, p.h, p.at,
+      );
+      stats.photos++;
+    }
+
+    // 4) Les messages, avec leurs réponses et leurs réactions
+    const touched = new Set();
+    for (const m of messages) {
+      const chatId = chatOf.get(m.chat);
+      const from = uidOf.get(m.from);
+      if (!chatId || !from || !ID_RE.test(m.id || '')) continue;
+      if (this.one('SELECT 1 AS x FROM messages WHERE id = ?', m.id)) continue;
+      const blobId = m.image?.b64 && this.one('SELECT 1 AS x FROM blobs WHERE id = ?', 'fb' + m.id) ? 'fb' + m.id : null;
+      const r = m.replyTo && ID_RE.test(m.replyTo.id || '') ? m.replyTo : null;
+      this.sql.exec(
+        'INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, reply_id, reply_from, reply_text) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        m.id, chatId, from, String(m.text || '').slice(0, 4000), num(m.at, Date.now()), blobId,
+        r ? r.id : null, r ? uidOf.get(r.from) || null : null, r ? cut(String(r.text || ''), 140) : null,
+      );
+      for (const [f, emoji] of Object.entries(m.reactions || {})) {
+        const uid = uidOf.get(f);
+        if (uid && typeof emoji === 'string' && emoji.length <= 16) {
+          this.sql.exec('INSERT OR REPLACE INTO reactions (msg_id, uid, emoji) VALUES (?, ?, ?)', m.id, uid, emoji);
+        }
+      }
+      touched.add(chatId);
+      stats.messages++;
+    }
+
+    // 5) Remettre chaque conversation touchée dans l'ordre des dates, et son aperçu à jour
+    for (const chatId of touched) {
+      const rows = this.sql.exec('SELECT * FROM messages WHERE chat_id = ? ORDER BY at, seq', chatId).toArray();
+      this.sql.exec('DELETE FROM messages WHERE chat_id = ?', chatId);
+      for (const row of rows) {
+        this.sql.exec(
+          'INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, reply_id, reply_from, reply_text, edited_at, deleted, gif) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          row.id, row.chat_id, row.from_uid, row.text, row.at, row.blob_id, row.reply_id, row.reply_from, row.reply_text,
+          row.edited_at, row.deleted, row.gif,
+        );
+      }
+      const last = rows[rows.length - 1];
+      if (last) this.sql.exec('UPDATE chats SET last_at = MAX(last_at, ?), last_from = ? WHERE id = ?', last.at, last.from_uid, chatId);
+      this.refreshLast(chatId);
+    }
+
+    // Tout le monde recharge pour voir ce qui vient d'arriver
+    for (const ws of this.ctx.getWebSockets()) { try { ws.close(4000, 'reload'); } catch {} }
+    return stats;
   }
 
   logout(sid) {
@@ -548,7 +848,10 @@ export class Papote extends DurableObject {
     if (!op) return reply({ error: 'unknown' });
     try {
       // Tout se fait d'un coup, sans attente : deux actions ne peuvent pas se mélanger
-      reply({ ok: true, data: op.call(this, att.uid, msg, ws) ?? null });
+      // (sauf "transférer une photo", qui doit d'abord la recopier)
+      let data = op.call(this, att.uid, msg, ws);
+      if (data && typeof data.then === 'function') data = await data;
+      reply({ ok: true, data: data ?? null });
     } catch (err) {
       if (err instanceof Refuse) reply({ error: err.code });
       else { console.error(msg.op, err); reply({ error: 'server' }); }
@@ -599,7 +902,8 @@ export class Papote extends DurableObject {
       `SELECT DISTINCT m2.uid AS uid FROM members m1
        JOIN chats c ON c.id = m1.chat_id AND c.accepted = 1
        JOIN members m2 ON m2.chat_id = m1.chat_id
-       WHERE m1.uid = ? AND m2.uid != ?`, uid, uid,
+       WHERE m1.uid = ? AND m2.uid != ?
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE (b.uid = m1.uid AND b.other = m2.uid) OR (b.uid = m2.uid AND b.other = m1.uid))`, uid, uid,
     ).map((r) => r.uid);
   }
   sendStatus(uid) {
@@ -628,8 +932,16 @@ export class Papote extends DurableObject {
       lastText: row.last_text,
       lastFrom: row.last_from,
     };
+    if (row.ephemeral) c.ephemeral = row.ephemeral;
     if (row.is_group) Object.assign(c, { group: true, title: row.title, createdBy: row.created_by });
-    else c.requestedBy = row.requested_by;
+    else {
+      c.requestedBy = row.requested_by;
+      const [a, b] = c.members;
+      if (a && b) {
+        const by = this.all('SELECT uid FROM blocks WHERE (uid = ? AND other = ?) OR (uid = ? AND other = ?)', a, b, b, a).map((r) => r.uid);
+        if (by.length) c.blockedBy = by;
+      }
+    }
     return c;
   }
   chatMembers(chatId) {
@@ -666,17 +978,21 @@ export class Papote extends DurableObject {
   }
 
   stateFor(uid) {
-    const u = this.one('SELECT uid, username, prefs, avatar, pins FROM users WHERE uid = ?', uid);
+    const u = this.one('SELECT uid, username, prefs, avatar, pins, status FROM users WHERE uid = ?', uid);
     let prefs = null;
     try { prefs = u.prefs ? JSON.parse(u.prefs) : null; } catch {}
     const status = {};
     for (const other of this.contacts(uid)) status[other] = this.statusOf(other);
     return {
       now: Date.now(),
-      me: { uid: u.uid, username: u.username, prefs, avatar: u.avatar || null },
+      me: { uid: u.uid, username: u.username, prefs, avatar: u.avatar || null, status: u.status || '' },
       pins: this.pinsOf(uid),
+      muted: this.mutedOf(uid),
+      blocks: this.blocksOf(uid),
+      walls: this.wallsOf(uid),
+      stickers: this.stickersOf(uid),
       chats: this.chatsFor(uid),
-      people: this.all('SELECT uid, username, avatar FROM users WHERE uid != ? ORDER BY username_lower LIMIT 2000', uid),
+      people: this.all('SELECT uid, username, avatar, status FROM users WHERE uid != ? ORDER BY username_lower LIMIT 2000', uid),
       status,
       pushKey: this.vapid?.pub || null,
       gifs: !!this.env.GIPHY_KEY,
@@ -694,16 +1010,25 @@ export class Papote extends DurableObject {
     let text = '';
     if (r) {
       if (r.deleted) text = '🚫 Message supprimé';
-      else if (r.gif) text = 'GIF';
-      else if (r.blob_id) text = fileLabel(r.kind, r.type, r.name);
-      else text = cut(r.text, 80);
+      else text = this.labelOf(r) || cut(r.text, 80);
     }
     this.sql.exec('UPDATE chats SET last_text = ? WHERE id = ?', text, chatId);
   }
-
+  // "📷 Photo", "GIF", "📊 Sondage"... (rien pour un simple texte)
+  labelOf(r) {
+    if (r.poll) { try { return '📊 ' + cut(JSON.parse(r.poll).q, 60); } catch { return '📊 Sondage'; } }
+    if (r.once) return '📷 Photo (à voir une fois)';
+    if (r.sticker) return 'Sticker';
+    if (r.gif) return 'GIF';
+    if (r.blob_id) return fileLabel(r.kind, r.type, r.name);
+    return '';
+  }
   deleteChat(chatId) {
     const uids = this.memberUids(chatId);
-    this.sql.exec('DELETE FROM reactions WHERE msg_id IN (SELECT id FROM messages WHERE chat_id = ?)', chatId);
+    for (const t of ['reactions', 'votes', 'views']) {
+      this.sql.exec(`DELETE FROM ${t} WHERE msg_id IN (SELECT id FROM messages WHERE chat_id = ?)`, chatId);
+    }
+    this.sql.exec('DELETE FROM hidden WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM messages WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM members WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM chats WHERE id = ?', chatId);
@@ -729,12 +1054,35 @@ export class Papote extends DurableObject {
       if (!byMsg.has(r.msg_id)) byMsg.set(r.msg_id, {});
       byMsg.get(r.msg_id)[r.uid] = r.emoji;
     }
+    // Votes des sondages, et qui a ouvert les photos "à voir une fois"
+    const pollIds = rows.filter((r) => r.poll).map((r) => r.id);
+    const votes = new Map();
+    if (pollIds.length) {
+      for (const v of this.all(`SELECT msg_id, uid, opt FROM votes WHERE msg_id IN (${pollIds.map(() => '?').join(',')})`, ...pollIds)) {
+        if (!votes.has(v.msg_id)) votes.set(v.msg_id, {});
+        votes.get(v.msg_id)[v.uid] = v.opt;
+      }
+    }
+    const onceIds = rows.filter((r) => r.once).map((r) => r.id);
+    const views = new Map();
+    if (onceIds.length) {
+      for (const v of this.all(`SELECT msg_id, uid FROM views WHERE msg_id IN (${onceIds.map(() => '?').join(',')})`, ...onceIds)) {
+        if (!views.has(v.msg_id)) views.set(v.msg_id, []);
+        views.get(v.msg_id).push(v.uid);
+      }
+    }
     return rows.map((r) => {
       const m = { id: r.id, from: r.from_uid, text: r.text, at: r.at };
+      if (r.expires_at) m.expires = r.expires_at;
       if (r.deleted) { m.deleted = true; return m; }
       if (r.edited_at) m.edited = r.edited_at;
+      if (r.fwd) m.fwd = true;
       if (r.gif) { try { m.gif = JSON.parse(r.gif); } catch {} }
-      if (r.blob_id) {
+      if (r.sticker) { try { const st = JSON.parse(r.sticker); m.sticker = { url: `/api/sticker/${st.id}`, w: st.w, h: st.h, id: st.id }; } catch {} }
+      if (r.poll) { try { m.poll = { ...JSON.parse(r.poll), votes: votes.get(r.id) || {} }; } catch {} }
+      if (r.once) {
+        m.once = { url: `/api/blob/${r.chat_id}/${r.blob_id}`, views: views.get(r.id) || [] };
+      } else if (r.blob_id) {
         const url = `/api/blob/${r.chat_id}/${r.blob_id}`;
         if (r.kind === 'image') m.image = { url, w: r.w, h: r.h, name: r.name };
         else if (r.kind === 'voice') m.voice = { url, type: r.type, size: r.size, dur: r.w || 0 };
@@ -793,7 +1141,9 @@ const OPS = {
   typing(uid, { chatId }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && this.isMember(chatId, uid));
-    this.sendTo(this.memberUids(chatId).filter((u) => u !== uid), { t: 'typing', chatId, uid });
+    const others = this.memberUids(chatId).filter((u) => u !== uid);
+    if (!c.is_group && others.some((o) => this.isBlocked(uid, o))) return;
+    this.sendTo(others, { t: 'typing', chatId, uid });
   },
 
   // Recevoir les notifications sur cet appareil (même Papote fermé)
@@ -841,8 +1191,8 @@ const OPS = {
     must(q.length >= 1 && q.length <= 100, 'invalid');
     const like = '%' + q.replace(/[\\%_]/g, (ch) => '\\' + ch) + '%';
     const rows = this.all(
-      this.msgSelect(`m.chat_id = ? AND m.deleted = 0 AND m.text LIKE ? ESCAPE '\\' ORDER BY m.seq DESC LIMIT 50`),
-      chatId, like,
+      this.msgSelect(`m.chat_id = ? AND m.deleted = 0 AND m.text LIKE ? ESCAPE '\\' AND m.id NOT IN (SELECT msg_id FROM hidden WHERE uid = ? AND chat_id = ?) ORDER BY m.seq DESC LIMIT 50`),
+      chatId, like, uid, chatId,
     );
     return { msgs: this.msgPayloads(rows) };
   },
@@ -853,7 +1203,7 @@ const OPS = {
     must(c && c.accepted && this.isMember(chatId, uid));
     const r = this.one('SELECT * FROM messages WHERE id = ? AND chat_id = ?', String(msgId), chatId);
     must(r, 'not-found');
-    must(r.from_uid === uid && !r.deleted);
+    must(r.from_uid === uid && !r.deleted && !r.poll && !r.sticker && !r.once);
     text = typeof text === 'string' ? text : '';
     must(text.length <= 1000, 'too-long');
     must(r.blob_id || r.gif || text.trim().length > 0, 'empty');
@@ -880,9 +1230,11 @@ const OPS = {
     if (r.deleted) return;
     this.sql.exec(
       `UPDATE messages SET deleted = 1, text = '', gif = NULL, blob_id = NULL, edited_at = NULL,
-       reply_id = NULL, reply_from = NULL, reply_text = NULL WHERE id = ?`, r.id,
+       reply_id = NULL, reply_from = NULL, reply_text = NULL, poll = NULL, sticker = NULL, once = 0, fwd = 0 WHERE id = ?`, r.id,
     );
     this.sql.exec('DELETE FROM reactions WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM votes WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM views WHERE msg_id = ?', r.id);
     this.sql.exec(`UPDATE messages SET reply_text = '🚫 Message supprimé' WHERE reply_id = ? AND chat_id = ?`, r.id, chatId);
     if (r.blob_id) {
       this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
@@ -909,6 +1261,8 @@ const OPS = {
     else if (typeof to === 'string') other = this.one('SELECT uid FROM users WHERE uid = ?', to);
     must(other, 'not-found');
     must(other.uid !== uid, 'self');
+    must(!this.one('SELECT 1 AS x FROM blocks WHERE uid = ? AND other = ?', uid, other.uid), 'you-blocked');
+    must(!this.one('SELECT 1 AS x FROM blocks WHERE uid = ? AND other = ?', other.uid, uid), 'refused');
     const id = [uid, other.uid].sort().join('_');
     const existing = this.chatRow(id);
     if (existing) {
@@ -1007,6 +1361,14 @@ const OPS = {
   messages(uid, { chatId, before, from }) {
     must(this.chatRow(chatId) && this.isMember(chatId, uid));
     let rows;
+    const mine = (list) => {
+      if (!list.length) return list;
+      const ids = list.map((r) => r.id);
+      const hid = new Set(this.all(
+        `SELECT msg_id FROM hidden WHERE uid = ? AND msg_id IN (${ids.map(() => '?').join(',')})`, uid, ...ids,
+      ).map((r) => r.msg_id));
+      return hid.size ? list.filter((r) => !hid.has(r.id)) : list;
+    };
     if (typeof before === 'string' && typeof from === 'string') {
       const b = this.one('SELECT seq FROM messages WHERE id = ? AND chat_id = ?', before, chatId);
       const f = this.one('SELECT seq FROM messages WHERE id = ? AND chat_id = ?', from, chatId);
@@ -1015,7 +1377,7 @@ const OPS = {
       must(count <= 2000, 'too-old');
       rows = this.all(this.msgSelect('m.chat_id = ? AND m.seq >= ? AND m.seq < ? ORDER BY m.seq'), chatId, f.seq, b.seq);
       const more = !!this.one('SELECT 1 AS x FROM messages WHERE chat_id = ? AND seq < ?', chatId, f.seq);
-      return { msgs: this.msgPayloads(rows), more };
+      return { msgs: this.msgPayloads(mine(rows)), more, oldest: rows[0]?.id || null };
     }
     if (typeof before === 'string') {
       const b = this.one('SELECT seq FROM messages WHERE id = ? AND chat_id = ?', before, chatId);
@@ -1025,17 +1387,21 @@ const OPS = {
       rows = this.all(this.msgSelect('m.chat_id = ? ORDER BY m.seq DESC LIMIT ?'), chatId, PAGE + 1);
     }
     const more = rows.length > PAGE;
-    return { msgs: this.msgPayloads(rows.slice(0, PAGE).reverse()), more };
+    const page = rows.slice(0, PAGE).reverse();
+    // oldest : pour "voir les messages d'avant", même si le plus ancien est caché pour moi
+    return { msgs: this.msgPayloads(mine(page)), more, oldest: page[0]?.id || null };
   },
 
-  // Envoyer un message (texte, photo ou fichier ; peut répondre à un autre message)
-  send(uid, { chatId, mid, text, replyTo, blob, gif }) {
+  // Envoyer un message (texte, photo, fichier, GIF, sticker, sondage ; peut répondre à un autre message)
+  send(uid, { chatId, mid, text, replyTo, blob, gif, sticker, poll, once }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && this.isMember(chatId, uid));
     must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
     // Déjà reçu (renvoyé après une coupure de réseau) : on ne le met pas deux fois
     const dup = this.one('SELECT from_uid, chat_id FROM messages WHERE id = ?', mid);
     if (dup) { must(dup.from_uid === uid && dup.chat_id === chatId, 'invalid'); return this.msgById(mid); }
+    const members = this.memberUids(chatId);
+    if (!c.is_group) must(!members.some((o) => o !== uid && this.isBlocked(uid, o)), 'blocked');
 
     text = typeof text === 'string' ? text : '';
     must(text.length <= 1000, 'too-long');
@@ -1044,6 +1410,9 @@ const OPS = {
       b = this.one('SELECT * FROM blobs WHERE id = ? AND chat_id = ? AND uploader = ? AND used = 0', String(blob), chatId, uid);
       must(b, 'invalid');
     }
+    // Une photo "à voir une fois"
+    const isOnce = !!once && !!b;
+    if (isOnce) must(b.kind === 'image', 'invalid');
     // Un GIF (choisi dans la recherche GIPHY)
     let g = null;
     if (gif != null && !b) {
@@ -1053,39 +1422,229 @@ const OPS = {
       must(Number.isInteger(w) && Number.isInteger(h) && w > 0 && h > 0 && w <= 2000 && h <= 2000, 'invalid');
       g = JSON.stringify({ url: gif.url, w, h });
     }
-    must(b || g || text.trim().length > 0, 'empty');
+    // Un sticker de ma collection
+    let st = null;
+    if (sticker != null && !b && !g) {
+      const row = this.one('SELECT id, w, h FROM stickers WHERE id = ? AND uid = ? AND removed = 0', String(sticker), uid);
+      must(row, 'invalid');
+      st = JSON.stringify({ id: row.id, w: row.w, h: row.h });
+      text = '';
+    }
+    // Un sondage : une question et 2 à 10 réponses
+    let pl = null;
+    if (poll != null && !b && !g && !st) {
+      must(typeof poll === 'object' && typeof poll.q === 'string' && Array.isArray(poll.opts), 'invalid');
+      const q = poll.q.trim().replace(/\s+/g, ' ');
+      const opts = poll.opts.filter((o) => typeof o === 'string').map((o) => o.trim().replace(/\s+/g, ' ')).filter(Boolean);
+      must(q.length >= 1 && q.length <= 200, 'invalid');
+      must(opts.length >= 2 && opts.length <= 10 && opts.every((o) => o.length <= 80), 'invalid');
+      must(new Set(opts.map((o) => o.toLowerCase())).size === opts.length, 'poll-duplicate');
+      pl = JSON.stringify({ q, opts });
+      text = '';
+    }
+    must(b || g || st || pl || text.trim().length > 0, 'empty');
     must(this.hit(`send:${uid}`, 3000, DAY), 'too-many');
 
     let reply = null;
     if (replyTo != null) {
       const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), String(replyTo), chatId);
       must(r && !r.deleted, 'not-found');
-      const label = r.blob_id ? fileLabel(r.kind, r.type, r.name) : r.gif ? 'GIF' : '';
-      const raw = label ? label + (r.text ? ' · ' + r.text : '') : r.text;
+      const label = this.labelOf(r);
+      const raw = label ? label + (r.text && !r.once ? ' · ' + r.text : '') : r.text;
       reply = { id: r.id, from: r.from_uid, text: cut(raw.replace(/\s+/g, ' ').trim(), 120) };
     }
 
     const now = Date.now();
+    const expires = c.ephemeral ? now + c.ephemeral : null;
     this.sql.exec(
-      `INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, reply_id, reply_from, reply_text, gif)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      mid, chatId, uid, text, now, b?.id ?? null, reply?.id ?? null, reply?.from ?? null, reply?.text ?? null, g,
+      `INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, reply_id, reply_from, reply_text, gif, sticker, poll, once, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      mid, chatId, uid, text, now, b?.id ?? null, reply?.id ?? null, reply?.from ?? null, reply?.text ?? null, g, st, pl,
+      isOnce ? 1 : 0, expires,
     );
     if (b) this.sql.exec('UPDATE blobs SET used = 1 WHERE id = ?', b.id);
-    const last = b ? fileLabel(b.kind, b.type, b.name) : g ? 'GIF' : cut(text, 80);
+    const row = this.one(this.msgSelect('m.id = ?'), mid);
+    const last = this.labelOf(row) || cut(text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, chatId);
+    if (expires) this.scheduleExpiry();
 
     const msg = this.msgById(mid);
-    const members = this.memberUids(chatId);
     this.sendTo(members, { t: 'msg', chatId, msg });
     this.pushChat(chatId);
-    // Notification push pour ceux qui n'ont pas Papote ouvert
-    const sender = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
-    const preview = (b || g) && text ? `${last} · ${cut(text, 80)}` : last;
-    this.notify(members.filter((u) => u !== uid), c.is_group
-      ? { title: c.title || 'Groupe', body: `${sender} : ${preview}`, chatId, tag: chatId }
-      : { title: sender, body: preview, chatId, tag: chatId });
+    this.notifyMessage(uid, c, members, isOnce ? '' : text, last, !!(b || g || st || pl));
     return msg;
+  },
+
+  // Transférer un message (ou une photo) vers une autre conversation
+  async forward(uid, { chatId, msgId, to, mid }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), String(msgId), chatId);
+    must(r && !r.deleted, 'not-found');
+    must(!r.once, 'no-forward-once');
+    const c = this.chatRow(to);
+    must(c && c.accepted && this.isMember(to, uid), 'refused');
+    must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
+    if (this.one('SELECT 1 AS x FROM messages WHERE id = ?', mid)) return this.msgById(mid);
+    const members = this.memberUids(to);
+    if (!c.is_group) must(!members.some((o) => o !== uid && this.isBlocked(uid, o)), 'blocked');
+    must(this.hit(`send:${uid}`, 3000, DAY), 'too-many');
+    // La photo / le fichier est recopié dans l'autre conversation
+    let blobId = null;
+    if (r.blob_id) {
+      must(r.kind, 'not-found');
+      const f = await this.env.BLOBS.getByName(chatId).get(r.blob_id);
+      must(f && !f.bad, 'not-found');
+      blobId = randomId(24);
+      await this.env.BLOBS.getByName(to).put(blobId, f.type, f.name, f.data);
+      // (on revérifie : pendant la copie, quelque chose a pu changer)
+      must(this.chatRow(to)?.accepted && this.isMember(to, uid), 'refused');
+      this.sql.exec(
+        'INSERT INTO blobs (id, chat_id, uploader, kind, type, name, size, w, h, used, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)',
+        blobId, to, uid, r.kind, r.type, r.name, r.size, r.w, r.h, Date.now(),
+      );
+    }
+    if (this.one('SELECT 1 AS x FROM messages WHERE id = ?', mid)) return this.msgById(mid);
+    const now = Date.now();
+    const expires = c.ephemeral ? now + c.ephemeral : null;
+    this.sql.exec(
+      `INSERT INTO messages (id, chat_id, from_uid, text, at, blob_id, gif, sticker, poll, fwd, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)`,
+      mid, to, uid, r.text, now, blobId, r.gif, r.sticker, r.poll, expires,
+    );
+    const row = this.one(this.msgSelect('m.id = ?'), mid);
+    const last = this.labelOf(row) || cut(r.text, 80);
+    this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, to);
+    if (expires) this.scheduleExpiry();
+    const msg = this.msgById(mid);
+    this.sendTo(members, { t: 'msg', chatId: to, msg });
+    this.pushChat(to);
+    this.notifyMessage(uid, c, members, r.text, '↪️ ' + last, !!(row.blob_id || row.gif || row.sticker || row.poll));
+    return msg;
+  },
+
+  // Cacher un message seulement pour moi (même ceux des autres)
+  hideMsg(uid, { chatId, msgId }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    const r = this.one('SELECT id FROM messages WHERE id = ? AND chat_id = ?', String(msgId), chatId);
+    must(r, 'not-found');
+    this.sql.exec('INSERT OR IGNORE INTO hidden (uid, msg_id, chat_id) VALUES (?, ?, ?)', uid, r.id, chatId);
+    this.sendTo([uid], { t: 'msgGone', chatId, id: r.id });
+  },
+
+  // Voter à un sondage (opt = numéro de la réponse ; null = retirer son vote)
+  vote(uid, { chatId, msgId, opt }) {
+    const c = this.chatRow(chatId);
+    must(c && c.accepted && this.isMember(chatId, uid));
+    const r = this.one('SELECT id, poll FROM messages WHERE id = ? AND chat_id = ? AND deleted = 0', String(msgId), chatId);
+    must(r && r.poll, 'not-found');
+    const p = JSON.parse(r.poll);
+    if (opt == null) {
+      this.sql.exec('DELETE FROM votes WHERE msg_id = ? AND uid = ?', r.id, uid);
+    } else {
+      must(Number.isInteger(opt) && opt >= 0 && opt < p.opts.length, 'invalid');
+      this.sql.exec('INSERT OR REPLACE INTO votes (msg_id, uid, opt) VALUES (?, ?, ?)', r.id, uid, opt);
+    }
+    this.sendTo(this.memberUids(chatId), { t: 'msgUpd', chatId, msg: this.msgById(r.id) });
+  },
+
+  // Mon humeur sous mon pseudo ("🎮 en game")
+  setStatus(uid, { status }) {
+    status = typeof status === 'string' ? status.trim().replace(/\s+/g, ' ') : '';
+    must([...status].length <= STATUS_MAX, 'too-long');
+    this.sql.exec('UPDATE users SET status = ? WHERE uid = ?', status || null, uid);
+    this.sendPerson(uid);
+    return { status };
+  },
+
+  // Conversation en silencieux (plus de notifications, sauf si on me mentionne)
+  mute(uid, { chatId, muted }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    let list = this.mutedOf(uid).filter((id) => id !== chatId && this.isMember(id, uid));
+    if (muted) list = [chatId, ...list].slice(0, 200);
+    this.sql.exec('UPDATE users SET muted = ? WHERE uid = ?', JSON.stringify(list), uid);
+    this.sendTo([uid], { t: 'muted', muted: list });
+    return { muted: list };
+  },
+
+  // Bloquer / débloquer quelqu'un
+  block(uid, { other, blocked }) {
+    must(typeof other === 'string' && other !== uid && this.one('SELECT 1 AS x FROM users WHERE uid = ?', other), 'not-found');
+    const id = [uid, other].sort().join('_');
+    if (blocked) {
+      this.sql.exec('INSERT OR IGNORE INTO blocks (uid, other, at) VALUES (?, ?, ?)', uid, other, Date.now());
+      // Une demande d'ami en attente entre nous deux disparaît
+      const c = this.chatRow(id);
+      if (c && !c.accepted) this.deleteChat(id);
+    } else {
+      this.sql.exec('DELETE FROM blocks WHERE uid = ? AND other = ?', uid, other);
+    }
+    const blocks = this.blocksOf(uid);
+    this.sendTo([uid], { t: 'blocks', blocks });
+    if (this.chatRow(id)) this.pushChat(id);
+    // On ne voit plus si l'autre est en ligne (et lui non plus)
+    const hide = { online: false, lastSeen: 0 };
+    if (blocked) {
+      this.sendTo([uid], { t: 'status', uid: other, ...hide });
+      this.sendTo([other], { t: 'status', uid, ...hide });
+    } else if (this.contacts(uid).includes(other)) {
+      this.sendTo([uid], { t: 'status', uid: other, ...this.statusOf(other) });
+      this.sendTo([other], { t: 'status', uid, ...this.statusOf(uid) });
+    }
+    return { blocks };
+  },
+
+  // Messages éphémères : ils disparaissent un moment après l'envoi (0 = non)
+  setEphemeral(uid, { chatId, ttl }) {
+    const c = this.chatRow(chatId);
+    must(c && c.accepted && this.isMember(chatId, uid));
+    must([0, HOUR, DAY, 7 * DAY].includes(ttl), 'invalid');
+    this.sql.exec('UPDATE chats SET ephemeral = ? WHERE id = ?', ttl, chatId);
+    this.pushChat(chatId);
+    const who = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
+    this.sendTo(this.memberUids(chatId), { t: 'notice', chatId, from: uid, text: ttl ? `${who} a activé les messages éphémères` : `${who} a désactivé les messages éphémères` });
+  },
+
+  // Fond d'écran perso d'une conversation : retirer
+  removeWall(uid, { chatId }) {
+    must(typeof chatId === 'string');
+    const walls = this.wallsOf(uid);
+    delete walls[chatId];
+    this.sql.exec('UPDATE users SET walls = ? WHERE uid = ?', JSON.stringify(walls), uid);
+    this.sendTo([uid], { t: 'walls', walls });
+    const p = this.env.BLOBS.getByName('walls').del(`${uid}_${chatId}`).catch(() => {});
+    this.ctx.waitUntil?.(p);
+    return { walls };
+  },
+
+  // Retirer un sticker de ma collection (il reste visible dans les messages déjà envoyés)
+  delSticker(uid, { id }) {
+    this.sql.exec('UPDATE stickers SET removed = 1 WHERE id = ? AND uid = ?', String(id), uid);
+    const stickers = this.stickersOf(uid);
+    this.sendTo([uid], { t: 'stickers', stickers });
+    return { stickers };
+  },
+
+  // Appels audio / vidéo : le serveur fait juste passer les messages entre les deux appareils
+  // (le son et l'image vont directement de l'un à l'autre)
+  call(uid, { chatId, kind, data, callId }) {
+    const c = this.chatRow(chatId);
+    must(c && c.accepted && !c.is_group && this.isMember(chatId, uid), 'refused');
+    must(['ring', 'offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'accept'].includes(kind), 'invalid');
+    must(typeof callId === 'string' && ID_RE.test(callId), 'invalid');
+    const other = this.memberUids(chatId).find((u) => u !== uid);
+    must(other && !this.isBlocked(uid, other), 'blocked');
+    const again = kind === 'ring' && !!data?.again; // ça sonne encore (même appel)
+    if (kind === 'ring' && !again) must(this.hit(`call:${uid}`, 200, DAY), 'too-many');
+    this.sendTo([other], { t: 'call', chatId, from: uid, kind, data: data ?? null, callId });
+    // Pour faire sonner quelqu'un qui n'a pas Papote ouvert (une seule notification par appel)
+    if (kind === 'ring' && !again) {
+      const me = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
+      this.notify([other], {
+        title: `📞 ${me} t'appelle`, body: data?.video ? 'Appel vidéo' : 'Appel audio', chatId, tag: `call-${chatId}`,
+      });
+    }
+    // L'autre décroche sur un appareil : les autres arrêtent de sonner
+    if (kind === 'accept' || kind === 'reject') this.sendTo([uid], { t: 'call', chatId, from: uid, kind: 'answered-elsewhere', callId });
   },
 
   // Réagir avec un emoji (null = retirer sa réaction)
@@ -1240,6 +1799,14 @@ async function route(request, env, url) {
   }
 
   // Se connecter avec un compte de l'ancienne version (Firebase)
+  // Recopier l'ancienne version : seulement avec la clé secrète ADMIN_KEY (wrangler secret put ADMIN_KEY)
+  if (path === '/api/admin/import' && method === 'POST') {
+    const key = env.ADMIN_KEY;
+    const given = (request.headers.get('Authorization') || '').replace(/^Bearer /, '');
+    if (!key || key.length < 24 || !sameString(given, key)) return json({ error: 'forbidden' }, 403);
+    const stats = await main.importFirebase(await readJson(request));
+    return json(stats);
+  }
   if (path === '/api/migrate' && method === 'POST') {
     const body = await readJson(request);
     const r = await main.migrate({ idToken: body.idToken, email: body.email, key: body.key, ip, origin: url.origin });
@@ -1290,6 +1857,68 @@ async function route(request, env, url) {
         'Cache-Control': v ? 'private, max-age=31536000, immutable' : 'private, no-cache',
         ETag: `"${v}"`,
         'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
+  // Ajouter un sticker à ma collection : POST /api/sticker?w=...&h=... (image déjà réduite par le navigateur)
+  if (path === '/api/sticker' && method === 'POST') {
+    const s = await readSession(request, env);
+    if (!s) return json({ error: 'logged-out' }, 401);
+    const data = await request.arrayBuffer();
+    const type = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (!data.byteLength || data.byteLength > AVATAR_MAX) return json({ error: 'too-big' }, 413);
+    const r = await main.addSticker(s.uid, { type, w: Number(url.searchParams.get('w')), h: Number(url.searchParams.get('h')) });
+    if (r.error) return json({ error: r.error }, 400);
+    await env.BLOBS.getByName('stickers').put(r.id, type, 'sticker', data);
+    return json(r);
+  }
+  const sm = path.match(/^\/api\/sticker\/([A-Za-z0-9]{24})$/);
+  if (sm && method === 'GET') {
+    const s = await readSession(request, env);
+    if (!s) return new Response('Connecte-toi.', { status: 401 });
+    if (request.headers.get('If-None-Match') === `"${sm[1]}"`) return new Response(null, { status: 304 });
+    const f = await env.BLOBS.getByName('stickers').get(sm[1]);
+    if (!f || f.bad) return new Response('Introuvable', { status: 404 });
+    return new Response(f.data, {
+      headers: {
+        'Content-Type': f.type, 'Cache-Control': 'private, max-age=31536000, immutable', ETag: `"${sm[1]}"`,
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  }
+
+  // Mon fond d'écran perso pour une conversation : POST /api/wall?chat=... / GET /api/wall/{chat}?v=...
+  if (path === '/api/wall' && method === 'POST') {
+    const s = await readSession(request, env);
+    if (!s) return json({ error: 'logged-out' }, 401);
+    const chatId = url.searchParams.get('chat') || '';
+    if (!CHAT_RE.test(chatId)) return json({ error: 'invalid' }, 400);
+    const data = await request.arrayBuffer();
+    const type = (request.headers.get('Content-Type') || '').toLowerCase();
+    if (!data.byteLength || data.byteLength > 2 * AVATAR_MAX) return json({ error: 'too-big' }, 413);
+    if (!['image/jpeg', 'image/webp', 'image/png'].includes(type)) return json({ error: 'invalid' }, 400);
+    if (!(await main.canSetWall(s.uid, chatId))) return json({ error: 'refused' }, 403);
+    await env.BLOBS.getByName('walls').put(`${s.uid}_${chatId}`, type, 'wall', data);
+    try {
+      return json(await main.setChatWall(s.uid, chatId, randomId(8)));
+    } catch (err) {
+      return json({ error: err?.code || 'refused' }, 400);
+    }
+  }
+  const wm = path.match(/^\/api\/wall\/([A-Za-z0-9_]+)$/);
+  if (wm && method === 'GET') {
+    const s = await readSession(request, env);
+    if (!s) return new Response('Connecte-toi.', { status: 401 });
+    if (!CHAT_RE.test(wm[1])) return new Response('Introuvable', { status: 404 });
+    const v = url.searchParams.get('v') || '';
+    if (v && request.headers.get('If-None-Match') === `"${v}"`) return new Response(null, { status: 304 });
+    const f = await env.BLOBS.getByName('walls').get(`${s.uid}_${wm[1]}`);
+    if (!f || f.bad) return new Response('Introuvable', { status: 404 });
+    return new Response(f.data, {
+      headers: {
+        'Content-Type': f.type, 'Cache-Control': v ? 'private, max-age=31536000, immutable' : 'private, no-cache',
+        ETag: `"${v}"`, 'X-Content-Type-Options': 'nosniff',
       },
     });
   }
@@ -1360,6 +1989,9 @@ async function route(request, env, url) {
     const [, chatId, id] = bm;
     if (!CHAT_RE.test(chatId) || !ID_RE.test(id)) return new Response('Introuvable', { status: 404 });
     if (request.headers.get('If-None-Match') === `"${id}"`) return new Response(null, { status: 304 });
+    // Seulement les membres de la conversation ; photo "à voir une fois" : une seule fois
+    const access = await main.blobAccess(s.uid, chatId, id);
+    if (!access.ok) return new Response(access.gone ? 'Photo déjà vue' : 'Introuvable', { status: access.gone ? 410 : 404 });
 
     let start = null;
     let end = null;
@@ -1393,6 +2025,11 @@ async function route(request, env, url) {
     };
     const partial = range && (range[1] || range[2]);
     if (partial) headers['Content-Range'] = `bytes ${f.start}-${f.end}/${f.size}`;
+    if (access.once) {
+      headers['Cache-Control'] = 'no-store';
+      delete headers.ETag;
+      if (access.last) await store.del(id); // tout le monde l'a vue : effacée pour de bon
+    }
     return new Response(method === 'HEAD' ? null : f.data, { status: partial ? 206 : 200, headers });
   }
 

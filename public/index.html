@@ -186,6 +186,12 @@
               <small id="chatStatus"></small>
             </span>
           </button>
+          <button class="icon-btn" id="callBtn" type="button" title="Appel audio" aria-label="Appel audio" hidden>
+            <svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>
+          </button>
+          <button class="icon-btn" id="videoBtn" type="button" title="Appel vidéo" aria-label="Appel vidéo" hidden>
+            <svg viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+          </button>
           <button class="icon-btn" id="searchBtn" type="button" title="Chercher dans la conversation" aria-label="Chercher dans la conversation">
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
           </button>
@@ -195,10 +201,14 @@
           <button class="icon-btn" id="groupBtn" type="button" title="Membres du groupe" aria-label="Membres du groupe" hidden>
             <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>
           </button>
-          <button class="icon-btn danger" id="removeBtn" title="Retirer cet ami" aria-label="Retirer cet ami">
+          <button class="icon-btn danger" id="removeBtn" title="Retirer cet ami" aria-label="Retirer cet ami" hidden>
             <svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>
           </button>
+          <button class="icon-btn" id="chatMenuBtn" type="button" title="Options de la conversation" aria-label="Options de la conversation">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="5" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.6" fill="currentColor" stroke="none"/><circle cx="12" cy="19" r="1.6" fill="currentColor" stroke="none"/></svg>
+          </button>
         </header>
+        <div class="chat-flags" id="chatFlags" hidden></div>
         <div class="search-bar" id="searchBar" hidden>
           <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/></svg>
           <input type="text" id="searchInput" placeholder="Chercher un mot…" maxlength="100" autocomplete="off" aria-label="Chercher dans la conversation">
@@ -229,9 +239,15 @@
         <div class="emoji-panel" id="emojiPanel" hidden>
           <div class="emoji-tabs" id="emojiTabs">
             <button type="button" data-etab="emoji" aria-pressed="true">Emojis</button>
-            <button type="button" data-etab="gif" aria-pressed="false">GIF</button>
+            <button type="button" data-etab="sticker" aria-pressed="false">Stickers</button>
+            <button type="button" data-etab="gif" aria-pressed="false" id="gifTab">GIF</button>
           </div>
           <div class="emoji-grid" id="emojiGrid"></div>
+          <div class="sticker-box" id="stickerBox" hidden>
+            <div class="sticker-grid" id="stickerGrid"></div>
+            <p class="settings-note" id="stickerNote">Fais tes stickers avec tes images : touche + pour en ajouter (une image avec un fond transparent rend le mieux). Clic droit ou appui long sur un sticker pour le retirer.</p>
+            <input type="file" id="stickerInput" accept="image/*" hidden>
+          </div>
           <div class="gif-box" id="gifBox" hidden>
             <input type="text" id="gifSearch" placeholder="Chercher un GIF…" maxlength="50" autocomplete="off" aria-label="Chercher un GIF">
             <div class="gif-grid" id="gifGrid"></div>
@@ -250,11 +266,27 @@
             <svg viewBox="0 0 24 24"><path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z"/></svg>
           </button>
         </div>
+        <!-- Proposer un pseudo quand on tape @ dans un groupe -->
+        <div class="mention-box" id="mentionBox" hidden></div>
+        <!-- Menu + : photo, photo à voir une fois, sondage -->
+        <div class="attach-menu" id="attachMenu" hidden>
+          <button type="button" data-attach="file">
+            <svg viewBox="0 0 24 24"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>Photo, vidéo ou fichier
+          </button>
+          <button type="button" data-attach="once">
+            <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M10 9l2-1.5V16"/></svg>Photo à voir une fois
+          </button>
+          <button type="button" data-attach="poll">
+            <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>Sondage
+          </button>
+        </div>
         <form class="composer" id="sendForm">
-          <button type="button" class="icon-btn attach" id="attachBtn" title="Envoyer une photo" aria-label="Envoyer une photo ou un fichier">
-            <svg viewBox="0 0 24 24"><path d="M21.4 11.1l-9.2 9.2a6 6 0 0 1-8.5-8.5l9.2-9.2a4 4 0 0 1 5.7 5.7l-9.2 9.2a2 2 0 0 1-2.8-2.8l8.5-8.5"/></svg>
+          <button type="button" class="icon-btn attach" id="attachBtn" title="Photo, fichier, sondage…" aria-label="Envoyer une photo, un fichier ou un sondage" aria-expanded="false">
+            <svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>
           </button>
           <input type="file" id="fileInput" multiple hidden>
+          <input type="file" id="onceInput" accept="image/*" hidden>
+          <input type="file" id="wallInput" accept="image/*" hidden>
           <div class="text-wrap">
             <textarea name="text" rows="1" maxlength="1000" placeholder="Écris un message…" aria-label="Message"></textarea>
             <button type="button" class="icon-btn emoji-btn" id="emojiBtn" title="Emojis et GIF" aria-label="Emojis et GIF" aria-expanded="false">
@@ -290,6 +322,14 @@
         </div>
         <input type="file" id="avatarInput" accept="image/*" hidden>
       </div>
+
+      <h3>Mon humeur</h3>
+      <div class="inline-row">
+        <input type="text" id="statusInput" maxlength="40" placeholder="ex. 🎮 en game" autocomplete="off" aria-label="Ton humeur, affichée sous ton pseudo">
+        <button class="btn primary small" type="button" id="statusSave">OK</button>
+      </div>
+      <div class="status-chips" id="statusChips"></div>
+      <p class="settings-note">Tes amis la voient sous ton pseudo.</p>
 
       <h3>Mode</h3>
       <div class="segmented" id="themeChoice">
@@ -331,7 +371,15 @@
         <button type="button" class="wall-tile" data-wall="grid"><span>Carreaux</span></button>
         <button type="button" class="wall-tile" data-wall="gradient"><span>Dégradé</span></button>
         <button type="button" class="wall-tile" data-wall="stars"><span>Étoiles</span></button>
+        <button type="button" class="wall-tile" data-wall="hearts"><span>Cœurs</span></button>
+        <button type="button" class="wall-tile" data-wall="waves"><span>Vagues</span></button>
+        <button type="button" class="wall-tile" data-wall="sunset"><span>Coucher de soleil</span></button>
+        <button type="button" class="wall-tile" data-wall="ocean"><span>Océan</span></button>
+        <button type="button" class="wall-tile" data-wall="forest"><span>Forêt</span></button>
+        <button type="button" class="wall-tile" data-wall="candy"><span>Bonbons</span></button>
+        <button type="button" class="wall-tile" data-wall="night"><span>Nuit</span></button>
       </div>
+      <p class="settings-note">Pour mettre ta propre photo en fond d’une conversation : ouvre-la, puis menu ⋮ › Fond d’écran.</p>
 
       <h3>Taille des messages</h3>
       <div class="segmented" id="sizeChoice">
@@ -367,6 +415,7 @@
   <!-- Voir une photo en grand -->
   <dialog id="viewer" class="viewer" aria-label="Photo">
     <img id="viewerImg" alt="">
+    <p class="viewer-note" id="viewerNote" hidden>Photo à voir une fois : elle disparaît quand tu fermes.</p>
     <div class="viewer-bar">
       <a class="icon-btn" id="viewerSave" title="Enregistrer la photo" aria-label="Enregistrer la photo">
         <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>
@@ -376,6 +425,32 @@
       </button>
     </div>
   </dialog>
+
+  <!-- Appel audio / vidéo -->
+  <div class="call-screen" id="callScreen" hidden>
+    <video id="remoteVideo" autoplay playsinline></video>
+    <audio id="remoteAudio" autoplay></audio>
+    <video id="localVideo" autoplay playsinline muted></video>
+    <div class="call-info">
+      <span class="avatar big" id="callAvatar"></span>
+      <strong id="callName"></strong>
+      <span id="callState"></span>
+    </div>
+    <div class="call-bar">
+      <button type="button" class="call-btn" id="callMute" title="Couper le micro" aria-label="Couper le micro" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 10a7 7 0 0 0 14 0M12 17v5"/></svg>
+      </button>
+      <button type="button" class="call-btn" id="callCam" title="Couper la caméra" aria-label="Couper la caméra" aria-pressed="false">
+        <svg viewBox="0 0 24 24"><path d="M23 7l-7 5 7 5z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+      </button>
+      <button type="button" class="call-btn accept" id="callAccept" title="Décrocher" aria-label="Décrocher">
+        <svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>
+      </button>
+      <button type="button" class="call-btn hang" id="callHang" title="Raccrocher" aria-label="Raccrocher">
+        <svg viewBox="0 0 24 24"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2z"/></svg>
+      </button>
+    </div>
+  </div>
 
   <div id="toast" class="toast" role="status" hidden></div>
 
