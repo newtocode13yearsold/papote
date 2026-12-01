@@ -22,6 +22,11 @@ let blocks = [];        // personnes que j'ai bloquées
 let walls = {};         // chatId -> version de mon fond d'écran perso
 let stickers = [];      // ma collection de stickers [{ id, w, h }]
 let peopleStatus = new Map(); // uid -> humeur ("🎮 en game")
+let stars = [];         // ids de mes messages enregistrés ⭐
+let archived = [];      // conversations archivées
+let nicks = {};         // uid -> surnom que je lui ai donné (moi seul le vois)
+let scheduled = [];     // mes messages programmés [{ id, chatId, text, at }]
+let showArchived = false; // la liste des archivées est dépliée
 const serverNow = () => Date.now() + serverOffset;
 
 // ---------- Petits outils ----------
@@ -108,6 +113,16 @@ function friendlyError(err) {
     'no-forward-once': 'Une photo à voir une fois ne peut pas être transférée.',
     'too-big': 'Image trop lourde.',
     'too-long': 'C’est trop long.',
+    'too-many-stars': '500 messages enregistrés maximum. Retires-en d’abord.',
+    'no-pin': 'Ce message ne peut pas être épinglé.',
+    'no-forward-game': 'Un jeu ne peut pas être transféré. Lance une nouvelle partie !',
+    'game-over': 'Cette partie est terminée.',
+    'not-your-turn': 'Ce n’est pas ton tour.',
+    'not-your-game': 'Cette partie se joue à deux : lance la tienne !',
+    'already-played': 'Tu as déjà joué.',
+    'bad-time': 'Choisis une heure dans le futur (dans 60 jours maximum).',
+    'too-many-scheduled': '30 messages programmés maximum.',
+    empty: 'Le message est vide.',
   };
   return map[code] || 'Oups, une erreur est survenue. Réessaie.';
 }
@@ -128,16 +143,30 @@ function markRead(chatId) {
 }
 
 // ---------- Connexion / inscription ----------
-document.querySelectorAll('.tab').forEach((tab) => {
-  tab.addEventListener('click', () => {
-    const which = tab.dataset.tab;
-    document.querySelectorAll('.tab').forEach((t) => {
-      t.classList.toggle('active', t === tab);
-      t.setAttribute('aria-selected', String(t === tab));
-    });
-    showAuthForm(which);
+function selectTab(which) {
+  document.querySelectorAll('.tab').forEach((t) => {
+    t.classList.toggle('active', t.dataset.tab === which);
+    t.setAttribute('aria-selected', String(t.dataset.tab === which));
   });
+  showAuthForm(which);
+}
+document.querySelectorAll('.tab').forEach((tab) => {
+  tab.addEventListener('click', () => selectTab(tab.dataset.tab));
 });
+
+// Quelqu'un s'est déjà connecté sur cet appareil : on ouvre directement "Se connecter"
+// (sinon on tombe sur "Créer un compte" et on croit que la connexion ne marche pas)
+function rememberAccount() { try { localStorage.setItem('papote_has_account', '1'); } catch {} }
+function hadAccount() { try { return localStorage.getItem('papote_has_account') === '1'; } catch { return false; } }
+if (hadAccount()) selectTab('login');
+
+// Passer à "Se connecter" en gardant l'email déjà tapé
+function goToLogin(email, message) {
+  selectTab('login');
+  if (email) $('loginForm').email.value = email;
+  if (message) setMsg($('authMsg'), message);
+  $('loginForm')[email ? 'password' : 'email'].focus();
+}
 function showAuthForm(which) {
   for (const f of ['signup', 'login', 'forgot', 'reset']) $(`${f}Form`).hidden = which !== f;
   document.querySelector('.tabs').hidden = which === 'forgot' || which === 'reset';
@@ -151,6 +180,10 @@ $('signupForm').addEventListener('submit', async (e) => {
   const email = f.email.value.trim();
   const username = f.username.value.trim();
   const password = f.password.value;
+  // Un email dans "Pseudo" : c'est presque toujours quelqu'un qui a déjà un compte
+  if (username.includes('@')) {
+    return goToLogin(email || username, 'Tu as déjà un compte ? Connecte-toi ici avec ton email et ton mot de passe. (Pour un nouveau compte, le pseudo ne peut pas être un email.)');
+  }
   if (!USERNAME_RE.test(username)) return setMsg($('authMsg'), 'Pseudo : 3 à 20 caractères (lettres, chiffres, _ ou .).');
   if (password.length < 6) return setMsg($('authMsg'), 'Mot de passe trop court (6 caractères minimum).');
 
@@ -160,7 +193,8 @@ $('signupForm').addEventListener('submit', async (e) => {
     await api.signup(email, username, password);
     startSession();
   } catch (err) {
-    setMsg($('authMsg'), friendlyError(err));
+    if (err.code === 'email-taken') goToLogin(email, 'Cet email a déjà un compte : connecte-toi ici avec ton mot de passe.');
+    else setMsg($('authMsg'), friendlyError(err));
     show('authScreen');
   } finally {
     btn.disabled = false;
@@ -271,6 +305,7 @@ async function boot() {
 }
 
 function startSession() {
+  rememberAccount();
   show('loading');
   api.connect(onServer);
 }
@@ -292,6 +327,10 @@ function onServer(ev) {
     case 'blocks': blocks = ev.blocks || []; renderLists(); refreshOpenChat(); break;
     case 'walls': walls = ev.walls || {}; applyChatWall(); break;
     case 'stickers': stickers = ev.stickers || []; renderStickers(); break;
+    case 'stars': stars = ev.stars || []; refreshStars(); break;
+    case 'archived': archived = ev.archived || []; renderLists(); break;
+    case 'nicks': nicks = ev.nicks || {}; onNicks(); break;
+    case 'scheduled': scheduled = ev.list || []; paintChatFlags(); refreshScheduleDialog(); break;
     case 'notice': if (ev.from !== me?.uid && ev.chatId === openChatId) toast(ev.text); break;
     case 'call': onCallSignal(ev); break;
     case 'offline': setOffline(true); break;
@@ -317,6 +356,10 @@ function onReady(s) {
   walls = s.walls || {};
   stickers = s.stickers || [];
   renderStickers();
+  stars = s.stars || [];
+  archived = s.archived || [];
+  nicks = s.nicks || {};
+  scheduled = s.scheduled || [];
   peopleByUid = new Map(people.map((p) => [p.uid, p.username]));
   avatars = new Map(people.filter((p) => p.avatar).map((p) => [p.uid, p.avatar]));
   pins = s.pins || [];
@@ -453,6 +496,7 @@ function cleanup() {
   cancelRecording();
   endCall(null, { silent: true });
   muted = []; blocks = []; walls = {}; stickers = [];
+  stars = []; archived = []; nicks = {}; scheduled = []; showArchived = false;
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
   $('peopleList').replaceChildren();
@@ -465,7 +509,7 @@ function cleanup() {
 // Une conversation est soit entre 2 amis, soit un groupe (group = true)
 function isGroup(chat) { return !!chat?.group; }
 function otherUid(chat) { return chat.members.find((u) => u !== me.uid); }
-function otherName(chat) { return chat.names?.[otherUid(chat)] || '?'; }
+function otherName(chat) { const u = otherUid(chat); return nicks[u] || chat.names?.[u] || '?'; }
 function chatTitle(chat) { return isGroup(chat) ? (chat.title || 'Groupe') : otherName(chat); }
 function paintChatAvatar(el, chat) {
   paintAvatar(el, chatTitle(chat), isGroup(chat) ? null : otherUid(chat));
@@ -475,6 +519,12 @@ function isPinned(chatId) { return pins.includes(chatId); }
 
 // Le pseudo de n'importe qui (moi, un ami, ou un membre d'un groupe)
 function userName(uid) {
+  if (me && uid === me.uid) return me.username;
+  if (nicks[uid]) return nicks[uid];
+  return realName(uid);
+}
+// Le vrai pseudo (sans surnom)
+function realName(uid) {
   if (me && uid === me.uid) return me.username;
   if (peopleByUid.has(uid)) return peopleByUid.get(uid);
   for (const c of chats) if (c.names?.[uid]) return c.names[uid];
@@ -490,7 +540,9 @@ function renderLists() {
   const incoming = chats.filter((c) => !c.accepted && c.requestedBy !== me.uid);
   const outgoing = chats.filter((c) => !c.accepted && c.requestedBy === me.uid);
   // Les conversations épinglées d'abord (dans l'ordre où on les a épinglées), puis les plus récentes
-  const friends = chats.filter((c) => c.accepted).sort((a, b) => {
+  const allFriends = chats.filter((c) => c.accepted);
+  const archivedChats = allFriends.filter((c) => isArchived(c.id)).sort(byLast);
+  const friends = allFriends.filter((c) => !isArchived(c.id)).sort((a, b) => {
     const pa = pins.indexOf(a.id);
     const pb = pins.indexOf(b.id);
     if (pa >= 0 || pb >= 0) return (pa < 0 ? 99 : pa) - (pb < 0 ? 99 : pb);
@@ -529,13 +581,19 @@ function renderLists() {
   }
   $('requestsBox').hidden = incoming.length + outgoing.length === 0;
 
-  for (const c of friends) {
+  const shownChats = showArchived ? [...friends, ...archivedChats] : friends;
+  shownChats.forEach((c, idx) => {
+    // La ligne "Archivées (3)" entre les conversations normales et les archivées
+    if (idx === friends.length && showArchived) friendsList.append(archiveRow(archivedChats));
     const li = document.createElement('li');
     li.className = 'friend';
     li.tabIndex = 0;
+    li.dataset.chat = c.id;
     if (c.id === openChatId) li.classList.add('active');
+    if (isArchived(c.id)) li.classList.add('archived');
     const at = toDate(c.lastAt);
-    const unread = c.lastFrom && c.lastFrom !== me.uid && at.getTime() > lastRead(c.id) && c.id !== openChatId;
+    const unread = isUnread(c);
+    const count = unreadCount(c);
     if (unread) li.classList.add('unread');
 
     const group = isGroup(c);
@@ -568,6 +626,10 @@ function renderLists() {
     if (typers.length) {
       prev.classList.add('typing');
       prev.textContent = typingLabel(c, typers);
+    } else if (draftOf(c.id) && c.id !== openChatId) {
+      // Un message commencé mais pas envoyé
+      prev.classList.add('draft');
+      prev.append(mk('b', '', 'Brouillon : '), draftOf(c.id).replace(/\s+/g, ' '));
     } else {
       prev.textContent = c.lastText
         ? who + c.lastText
@@ -575,18 +637,27 @@ function renderLists() {
     }
     info.append(name, prev);
     li.append(av, info);
-    if (unread) { const d = document.createElement('span'); d.className = 'dot'; li.append(d); }
+    if (unread) {
+      const d = mk('span', count ? 'dot count' : 'dot', count ? (count > 99 ? '99+' : String(count)) : null);
+      if (count) d.setAttribute('aria-label', `${count} non lu${count > 1 ? 's' : ''}`);
+      if (isMuted(c.id)) d.classList.add('quiet');
+      li.append(d);
+    }
     li.onclick = () => openChat(c.id);
     li.onkeydown = (e) => { if (e.key === 'Enter') openChat(c.id); };
     friendsList.append(li);
-  }
-  $('noFriends').hidden = friends.length > 0;
+  });
+  if (archivedChats.length && !showArchived) friendsList.append(archiveRow(archivedChats));
+  $('noFriends').hidden = allFriends.length > 0;
   const onlineNow = friends.filter((c) => !isGroup(c) && isOnline(otherUid(c))).length;
   $('onlineCount').textContent = onlineNow ? `· ${onlineNow} en ligne` : '';
 
-  const unreadCount = friends.filter((c) => c.lastFrom && c.lastFrom !== me.uid && toDate(c.lastAt).getTime() > lastRead(c.id) && c.id !== openChatId).length;
-  const total = unreadCount + incoming.length;
+  // (les conversations archivées ou en silencieux ne comptent pas dans le titre de l'onglet)
+  const unreadChats = friends.filter((c) => isUnread(c) && !isMuted(c.id)).length;
+  const total = unreadChats + incoming.length;
   document.title = (total ? `(${total}) ` : '') + 'Papote — discute avec tes amis';
+  // Le petit chiffre sur l'icône de l'appli installée
+  try { if (total) navigator.setAppBadge?.(total)?.catch(() => {}); else navigator.clearAppBadge?.()?.catch(() => {}); } catch {}
 
   renderPeople();
 }
@@ -719,9 +790,12 @@ async function removeChat(c, ask = true) {
 }
 
 // ---------- Conversation ----------
+let chatLoading = null; // les messages de la conversation ouverte arrivent
 function openChat(chatId) {
   const c = chats.find((x) => x.id === chatId);
   if (!c) return;
+  if (openChatId && !editingId) saveDraft(openChatId);
+  setManualUnread(chatId, false);
   openChatId = chatId;
   hasMore = false;
   $('chatEmpty').hidden = true;
@@ -738,7 +812,10 @@ function openChat(chatId) {
   closeEmojiPanel();
   cancelRecording();
   replyingTo = null;
-  if (editingId) { editingId = null; textarea.value = ''; autoGrow(); }
+  editingId = null;
+  // Le brouillon de cette conversation revient
+  textarea.value = draftOf(chatId);
+  autoGrow();
   stickToBottom = true;
   closeAttachMenu();
   closeMentions();
@@ -746,7 +823,7 @@ function openChat(chatId) {
   renderChatState(c);
   renderLists();
 
-  loadMessages(chatId);
+  chatLoading = loadMessages(chatId);
 
   if (matchMedia('(min-width: 761px)').matches) $('sendForm').text.focus();
 }
@@ -802,7 +879,9 @@ function closeChat() {
   currentMsgs = [];
   cancelReply();
   cancelEdit();
-  if (openChatId) markRead(openChatId);
+  if (openChatId) { markRead(openChatId); saveDraft(openChatId); }
+  textarea.value = '';
+  autoGrow();
   openChatId = null;
   $('app').classList.remove('in-chat');
   $('chatInner').hidden = true;
@@ -836,7 +915,9 @@ function renderChatState(c) {
   $('chatMenuBtn').hidden = !c.accepted;
   paintChatFlags();
   $('groupBtn').hidden = !isGroup(c);
-  $('chatHeadInfo').disabled = !isGroup(c);
+  $('chatHeadInfo').disabled = !c.accepted;
+  $('chatHeadInfo').title = isGroup(c) ? 'Infos du groupe' : 'Voir le profil';
+  paintPinnedBar();
   $('searchBtn').hidden = !c.accepted;
   $('pinBtn').hidden = !c.accepted;
   paintPinBtn();
@@ -1077,11 +1158,12 @@ function renderMessages(msgs, { older = false } = {}) {
     }
     const mine = m.from === me.uid;
     const media = !m.deleted && (m.file || m.image || m.gif || m.voice || m.sticker || m.once);
-    const jumbo = !media && !m.deleted && !m.replyTo && !m.poll && isJumbo(m.text);
+    const jumbo = !media && !m.deleted && !m.replyTo && !m.poll && !m.game && isJumbo(m.text);
     const b = document.createElement('div');
     b.className = 'bubble' + (mine ? ' me' : '') + (media ? ' media' : '') + (m.voice ? ' voice-msg' : '')
       + (m.deleted ? ' deleted' : '') + (jumbo ? ' jumbo' : '') + (m.sticker ? ' sticker' : '')
-      + (m.poll ? ' poll-msg' : '') + (m.once ? ' once-msg' : '') + (mentionsMe(m) ? ' mentioned' : '');
+      + (m.poll ? ' poll-msg' : '') + (m.once ? ' once-msg' : '') + (mentionsMe(m) ? ' mentioned' : '')
+      + (m.game ? ' game-msg' : '');
     // Seuls les nouveaux messages font la petite animation (pas à chaque mise à jour)
     if (!renderedIds.has(m.id)) { b.classList.add('new'); renderedIds.add(m.id); }
     b.dataset.id = m.id;
@@ -1117,6 +1199,8 @@ function renderMessages(msgs, { older = false } = {}) {
     if (m.replyTo) b.append(quoteFor(m.replyTo));
     if (m.poll) {
       b.append(pollCard(m));
+    } else if (m.game) {
+      b.append(gameCard(m));
     } else if (media) {
       b.append(mediaFor(m));
       if (m.text && !m.once) { const c = document.createElement('div'); c.className = 'caption'; c.append(richText(m.text)); b.append(c); }
@@ -1124,7 +1208,7 @@ function renderMessages(msgs, { older = false } = {}) {
       b.append(richText(m.text));
     }
     const t = document.createElement('time');
-    t.textContent = (m.expires ? '⏱️ ' : '') + (m.edited ? 'modifié · ' : '') + hhmm(at);
+    t.textContent = (stars.includes(m.id) ? '⭐ ' : '') + (m.expires ? '⏱️ ' : '') + (m.edited ? 'modifié · ' : '') + hhmm(at);
     if (m.expires) t.title = `Disparaît le ${toDate(m.expires).toLocaleString('fr-FR')}`;
     if (m.edited) t.title = `Modifié le ${toDate(m.edited).toLocaleString('fr-FR')}`;
     if (mine) {
@@ -1256,6 +1340,12 @@ const ICONS = {
   image: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><path d="M21 15l-5-5L5 21"/></svg>',
   block: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M5.6 5.6l12.8 12.8"/></svg>',
   userX: '<svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M17 8l5 5M22 8l-5 5"/></svg>',
+  star: '<svg viewBox="0 0 24 24"><path d="M12 2.5l2.9 6 6.6.9-4.8 4.6 1.2 6.5L12 17.4l-5.9 3.1 1.2-6.5L2.5 9.4l6.6-.9z"/></svg>',
+  archive: '<svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="5" rx="1"/><path d="M4 8v11a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8M10 12h4"/></svg>',
+  unread: '<svg viewBox="0 0 24 24"><path d="M22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11"/><path d="M2 6l10 7 4-2.8"/><circle cx="19.5" cy="4.5" r="2.5" fill="currentColor"/></svg>',
+  clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
+  user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>',
+  game: '<svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="11" rx="5"/><path d="M7 11v3M5.5 12.5h3M15.5 12h.01M18 13.5h.01"/></svg>',
 };
 const TICK_LABEL = { pending: 'Envoi…', sent: 'Envoyé', seen: 'Vu' };
 
@@ -1454,8 +1544,10 @@ function openReactPicker(bubble) {
   };
   if (!chatBlocked(c)) action(ICONS.reply, 'Répondre', startReply);
   if (m.text && !m.once) action(ICONS.copy, 'Copier', copyMessage);
-  if (!m.once) action(ICONS.forward, 'Transférer', openForward);
+  if (!m.once && !m.game) action(ICONS.forward, 'Transférer', openForward);
   if (m.image || (m.gif && false)) action(ICONS.sticker, 'Faire un sticker', stickerFromMessage);
+  action(ICONS.star, stars.includes(m.id) ? 'Retirer des favoris' : 'Enregistrer ⭐', toggleStar);
+  if (!m.once && !m.expires && !chatBlocked(c)) action(ICONS.pin, c.pinned?.id === m.id ? 'Détacher' : 'Épingler', togglePinMsg);
   if (m.from === me.uid && !m.voice && !m.poll && !m.sticker && !m.once) action(ICONS.edit, 'Modifier', startEdit);
   action(ICONS.eyeOff, 'Supprimer pour moi', hideMessage, 'danger');
   if (m.from === me.uid) action(ICONS.trash, 'Supprimer pour tout le monde', deleteMessage, 'danger');
@@ -1491,9 +1583,9 @@ function closeReactPicker() {
 let replyingTo = null;
 
 function snippetOf(m) {
-  const label = m.poll ? '📊 ' + m.poll.q : m.once ? '📷 Photo (à voir une fois)' : m.sticker ? 'Sticker'
+  const label = m.poll ? '📊 ' + m.poll.q : m.game ? gameLabel(m.game) : m.once ? '📷 Photo (à voir une fois)' : m.sticker ? 'Sticker'
     : m.image ? '📷 Photo' : m.voice ? '🎤 Message vocal' : m.gif ? 'GIF' : m.file ? fileLabel(m.file) : '';
-  if (m.poll || m.once) return label.length > 120 ? label.slice(0, 120) + '…' : label;
+  if (m.poll || m.once || m.game) return label.length > 120 ? label.slice(0, 120) + '…' : label;
   const raw = label ? label + (m.text ? ' · ' + m.text : '') : m.text || '';
   const t = raw.replace(/\s+/g, ' ').trim();
   return t.length > 120 ? t.slice(0, 120) + '…' : t;
@@ -1591,7 +1683,7 @@ function startEdit(msgId) {
 function cancelEdit() {
   if (!editingId) return;
   editingId = null;
-  textarea.value = '';
+  textarea.value = openChatId ? draftOf(openChatId) : '';
   autoGrow();
   paintReplyBar();
   paintComposer();
@@ -1660,7 +1752,7 @@ messagesBox.addEventListener('click', (e) => {
 messagesBox.addEventListener('pointerdown', (e) => {
   if (e.pointerType === 'mouse') return;
   const bubble = e.target.closest('.bubble');
-  if (!bubble || e.target.closest('video, audio, .voice, .reacts, .msg-actions, .poll, .once-card')) return;
+  if (!bubble || e.target.closest('video, audio, .voice, .reacts, .msg-actions, .poll, .once-card, .game button, a')) return;
   pressStart = { x: e.clientX, y: e.clientY };
   swipe = { bubble, x: e.clientX, y: e.clientY, dx: 0, active: false };
   clearTimeout(pressTimer);
@@ -1805,13 +1897,13 @@ async function shrinkPhoto(file) {
 
 // Un message part : il s'affiche tout de suite (avec la petite horloge), puis ✓ quand le
 // serveur l'a reçu. Sans réseau, il attend et part tout seul quand la connexion revient.
-function sendMessage(chatId, { text = '', blob = null, gif = null, reply = null, preview = null, sticker = null, poll = null, once = false }) {
+function sendMessage(chatId, { text = '', blob = null, gif = null, reply = null, preview = null, sticker = null, poll = null, once = false, game = null }) {
   const mid = newId();
   const local = { id: mid, from: me.uid, text, at: serverNow(), pending: true };
   if (reply) local.replyTo = reply;
   if (preview) Object.assign(local, preview);
   if (openChatId === chatId) renderMessages([...currentMsgs, local]);
-  return api.call('send', { chatId, mid, text, blob, gif, sticker, poll, once, replyTo: reply?.id ?? null }, { retry: true })
+  return api.call('send', { chatId, mid, text, blob, gif, sticker, poll, once, game, replyTo: reply?.id ?? null }, { retry: true })
     .then((m) => { onMsg(chatId, m); return m; })
     .catch((err) => {
       if (openChatId === chatId) renderMessages(currentMsgs.filter((x) => x.id !== mid));
@@ -1942,7 +2034,7 @@ function autoGrow() {
   textarea.style.height = Math.min(h, 140) + 'px';
   textarea.style.overflowY = h > 140 ? 'auto' : 'hidden';
 }
-textarea.addEventListener('input', () => { autoGrow(); paintComposer(); sendTyping(); paintMentions(); });
+textarea.addEventListener('input', () => { autoGrow(); paintComposer(); sendTyping(); paintMentions(); if (!editingId) saveDraftSoon(); });
 // Le micro quand la zone de texte est vide, la flèche "Envoyer" sinon
 function paintComposer() {
   const hasText = !!textarea.value.trim() || !!editingId;
@@ -1952,6 +2044,12 @@ function paintComposer() {
 }
 textarea.addEventListener('keydown', (e) => {
   if (mentionKey(e)) return;
+  // Flèche du haut dans une zone vide : modifier mon dernier message
+  if (e.key === 'ArrowUp' && !textarea.value && !editingId && !e.shiftKey) {
+    const last = [...currentMsgs].reverse().find((m) => m.from === me.uid && !m.pending && !m.deleted && !m.voice && !m.poll && !m.sticker && !m.once && !m.game);
+    if (last) { e.preventDefault(); startEdit(last.id); }
+    return;
+  }
   // Entrée = envoyer, Maj+Entrée = nouvelle ligne (sur ordinateur)
   if (e.key === 'Enter' && !e.shiftKey && matchMedia('(pointer: fine)').matches) {
     e.preventDefault();
@@ -1968,6 +2066,7 @@ $('sendForm').addEventListener('submit', async (e) => {
   const chatId = openChatId;
   const reply = replyingTo;
   textarea.value = '';
+  clearDraft(chatId);
   autoGrow();
   paintComposer();
   typingSentAt = 0;
@@ -2513,7 +2612,11 @@ async function deleteGroup(c) {
 
 $('newGroupBtn').addEventListener('click', openNewGroup);
 $('groupBtn').addEventListener('click', () => openGroupInfo(openChatId));
-$('chatHeadInfo').addEventListener('click', () => openGroupInfo(openChatId));
+$('chatHeadInfo').addEventListener('click', () => {
+  const c = chats.find((x) => x.id === openChatId);
+  if (!c) return;
+  if (isGroup(c)) openGroupInfo(c.id); else openProfile(otherUid(c));
+});
 $('groupClose').addEventListener('click', () => groupDialog.close());
 groupDialog.addEventListener('click', (e) => { if (e.target === groupDialog) groupDialog.close(); });
 
@@ -3031,6 +3134,14 @@ function paintChatFlags() {
   if (!c || !c.accepted) { box.hidden = true; return; }
   if (isMuted(c.id)) box.append(mk('span', 'flag', '🔕 Silencieux'));
   if (c.ephemeral) box.append(mk('span', 'flag', `⏱️ Messages éphémères · ${ttlLabel(c.ephemeral)}`));
+  if (isArchived(c.id)) box.append(mk('span', 'flag', '🗄️ Archivée'));
+  const planned = scheduled.filter((x) => x.chatId === c.id).length;
+  if (planned) {
+    const f = mk('button', 'flag flag-btn', `⏰ ${planned} message${planned > 1 ? 's' : ''} programmé${planned > 1 ? 's' : ''}`);
+    f.type = 'button';
+    f.onclick = () => openScheduleDialog();
+    box.append(f);
+  }
   box.hidden = !box.childElementCount;
 }
 
@@ -3052,6 +3163,10 @@ function openChatMenu() {
     isMuted(c.id) ? 'Réactiver les notifications' : 'Mettre en silencieux',
     () => setMuted(c.id, !isMuted(c.id))));
   if (isMuted(c.id) && isGroup(c)) body.push(mk('p', 'settings-note', 'Tu es quand même prévenu si quelqu’un écrit @' + me.username + ' ou @tous.'));
+  body.push(btn(ICONS.archive, isArchived(c.id) ? 'Désarchiver' : 'Archiver la conversation', () => setArchived(c.id, !isArchived(c.id))));
+  body.push(btn(ICONS.unread, 'Marquer comme non lu', () => { setManualUnread(c.id, true); closeChat(); }));
+  body.push(btn(ICONS.star, 'Messages enregistrés', () => openStarred(c.id)));
+  body.push(btn(ICONS.clock, 'Programmer un message', () => openScheduleDialog()));
 
   body.push(mk('h3', '', 'Messages éphémères'));
   const ttl = mk('div', 'segmented');
@@ -3091,6 +3206,7 @@ function openChatMenu() {
     body.push(btn(ICON_USERS, 'Infos du groupe', () => openGroupInfo(c.id)));
   } else {
     const other = otherUid(c);
+    body.push(btn(ICONS.user, 'Profil et surnom', () => openProfile(other)));
     body.push(btn(ICONS.block, isBlockedByMe(other) ? `Débloquer ${otherName(c)}` : `Bloquer ${otherName(c)}`,
       () => setBlocked(other, !isBlockedByMe(other)), 'danger'));
     body.push(btn(ICONS.userX, 'Retirer cet ami', () => removeChat(c), 'danger'));
@@ -3230,7 +3346,7 @@ function sendSticker(id) {
 async function removeSticker(id) {
   if (!confirm('Retirer ce sticker de ta collection ?')) return;
   try {
-    const r = await api.call('delSticker', { id });
+    const r = await api.call('delSticker', { stickerId: id });
     if (r?.stickers) { stickers = r.stickers; renderStickers(); }
   } catch (err) { toast(friendlyError(err)); }
 }
@@ -3278,6 +3394,8 @@ $('attachMenu').addEventListener('click', (e) => {
   if (b.dataset.attach === 'file') $('fileInput').click();
   else if (b.dataset.attach === 'once') $('onceInput').click();
   else if (b.dataset.attach === 'poll') openPollDialog();
+  else if (b.dataset.attach === 'game') openGamesDialog();
+  else if (b.dataset.attach === 'schedule') openScheduleDialog();
 });
 
 // Photo à voir une fois
@@ -3430,24 +3548,56 @@ function mentionsMe(m) {
   if (m.from === me.uid || m.deleted) return false;
   return isGroup(chats.find((x) => x.id === openChatId)) && textMentionsMe(m.text);
 }
-// Le texte d'un message, avec les @pseudos mis en valeur
+// Le texte d'un message : liens cliquables, @pseudos mis en valeur, et la mise en forme
+// *gras*  _italique_  ~barré~  `code`
+const URL_RE = /\b(?:https?:\/\/|www\.)[^\s<>"]+/gi;
 function richText(text) {
   const frag = document.createDocumentFragment();
+  if (!text) return frag;
   const c = chats.find((x) => x.id === openChatId);
-  if (!text || !text.includes('@') || !isGroup(c)) { frag.append(text || ''); return frag; }
-  const names = new Set(Object.values(c.names || {}).map((n) => n.toLowerCase()));
+  const names = isGroup(c) && text.includes('@') ? new Set(Object.values(c.names || {}).map((n) => n.toLowerCase())) : null;
+  let last = 0;
+  for (const mm of text.matchAll(URL_RE)) {
+    // (la ponctuation collée à la fin ne fait pas partie du lien)
+    const url = mm[0].replace(/[.,!?;:'»)\]}]+$/, '');
+    if (!url || /^www\.?$/i.test(url)) continue;
+    addMentions(frag, text.slice(last, mm.index), names);
+    const a = mk('a', 'msg-link', url);
+    a.href = /^www\./i.test(url) ? 'https://' + url : url;
+    a.target = '_blank';
+    a.rel = 'noopener noreferrer';
+    frag.append(a);
+    last = mm.index + url.length;
+  }
+  addMentions(frag, text.slice(last), names);
+  return frag;
+}
+function addMentions(parent, text, names) {
+  if (!names || !text.includes('@')) { addFormatting(parent, text); return; }
   let last = 0;
   for (const mm of text.matchAll(/@([A-Za-z0-9_.]{3,20})/g)) {
     const name = mm[1].replace(/\.+$/, '');
     const lower = name.toLowerCase();
     if (!names.has(lower) && !['tous', 'all', 'everyone'].includes(lower)) continue;
-    frag.append(text.slice(last, mm.index));
-    const span = mk('span', 'mention' + (lower === me.username.toLowerCase() || ['tous', 'all', 'everyone'].includes(lower) ? ' me' : ''), '@' + name);
-    frag.append(span);
+    addFormatting(parent, text.slice(last, mm.index));
+    parent.append(mk('span', 'mention' + (lower === me.username.toLowerCase() || ['tous', 'all', 'everyone'].includes(lower) ? ' me' : ''), '@' + name));
     last = mm.index + 1 + name.length;
   }
-  frag.append(text.slice(last));
-  return frag;
+  addFormatting(parent, text.slice(last));
+}
+const FORMAT_RE = /(^|[\s([{«"'])([*_~`])(?=[^\s*_~`])([^\n]*?[^\s])\2(?=$|[\s)\]}.,!?;:»"'])/g;
+const FORMAT_TAGS = { '*': 'strong', _: 'em', '~': 's', '`': 'code' };
+function addFormatting(parent, text) {
+  if (!text) return;
+  if (!/[*_~`]/.test(text)) { parent.append(text); return; }
+  let last = 0;
+  for (const mm of text.matchAll(FORMAT_RE)) {
+    const start = mm.index + mm[1].length;
+    parent.append(text.slice(last, start));
+    parent.append(mk(FORMAT_TAGS[mm[2]], 'fmt', mm[3]));
+    last = start + mm[3].length + 2;
+  }
+  parent.append(text.slice(last));
 }
 
 let mentionList = [];
@@ -3860,6 +4010,670 @@ async function onCallSignal(ev) {
 }
 // On ferme la page pendant un appel : on raccroche proprement
 addEventListener('pagehide', () => { if (call) hangUp(); });
+
+// =====================================================================
+// Nouveautés : brouillons, non lus, archives, favoris ⭐, message épinglé,
+// profil et surnoms, mini-jeux, messages programmés, raccourcis clavier
+// =====================================================================
+
+// ---------- Brouillons (gardés dans ce navigateur) ----------
+const draftKey = (chatId) => `papote_draft_${me?.uid}_${chatId}`;
+function draftOf(chatId) {
+  if (!me || !chatId) return '';
+  try { return localStorage.getItem(draftKey(chatId)) || ''; } catch { return ''; }
+}
+function saveDraft(chatId) {
+  if (!me || !chatId) return;
+  clearTimeout(draftTimer);
+  const text = textarea.value;
+  try {
+    if (text.trim()) localStorage.setItem(draftKey(chatId), text.slice(0, 1000));
+    else localStorage.removeItem(draftKey(chatId));
+  } catch {}
+}
+let draftTimer = null;
+function saveDraftSoon() {
+  const chatId = openChatId;
+  clearTimeout(draftTimer);
+  draftTimer = setTimeout(() => { if (openChatId === chatId && !editingId) saveDraft(chatId); }, 400);
+}
+function clearDraft(chatId) {
+  clearTimeout(draftTimer);
+  try { localStorage.removeItem(draftKey(chatId)); } catch {}
+}
+// Fermer l'onglet n'efface pas ce qu'on était en train d'écrire
+addEventListener('pagehide', () => { if (openChatId && !editingId) saveDraft(openChatId); });
+
+// ---------- Non lus ----------
+// "Marquer comme non lu" : seulement pour moi, dans ce navigateur
+const manualKey = () => `papote_unread_${me?.uid}`;
+function manualUnread() {
+  try { const l = JSON.parse(localStorage.getItem(manualKey()) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; }
+}
+function setManualUnread(chatId, on) {
+  if (!me) return;
+  const list = manualUnread().filter((id) => id !== chatId);
+  if (on) list.push(chatId);
+  try { localStorage.setItem(manualKey(), JSON.stringify(list)); } catch {}
+  if (on) renderLists();
+}
+function isUnread(c) {
+  if (c.id === openChatId) return false;
+  if (manualUnread().includes(c.id)) return true;
+  return !!(c.lastFrom && c.lastFrom !== me.uid && toDate(c.lastAt).getTime() > lastRead(c.id));
+}
+// Combien de messages pas lus (le serveur compte jusqu'à 100)
+function unreadCount(c) {
+  if (c.id === openChatId || !isUnread(c)) return 0;
+  return c.unread?.[me.uid] || 0;
+}
+
+// ---------- Conversations archivées ----------
+function isArchived(chatId) { return archived.includes(chatId); }
+async function setArchived(chatId, on) {
+  try {
+    const r = await api.call('archive', { chatId, archived: on });
+    archived = r?.archived || archived;
+    renderLists();
+    paintChatFlags();
+    toast(on ? 'Conversation archivée 🗄️' : 'Conversation désarchivée');
+  } catch (err) {
+    toast(friendlyError(err));
+  }
+}
+function archiveRow(list) {
+  const li = mk('li', 'friend archive-row');
+  li.tabIndex = 0;
+  const ico = mk('span', 'avatar archive-ico');
+  ico.innerHTML = ICONS.archive;
+  const info = mk('div', 'info');
+  const n = mk('div', 'name');
+  n.append(mk('span', 'nm', `Archivées (${list.length})`));
+  info.append(n, mk('div', 'preview', showArchived ? 'Touche pour les cacher' : 'Touche pour les voir'));
+  li.append(ico, info);
+  const unread = list.filter(isUnread).length;
+  if (unread) li.append(mk('span', 'dot count quiet', String(unread)));
+  li.setAttribute('aria-expanded', String(showArchived));
+  const toggle = () => { showArchived = !showArchived; renderLists(); };
+  li.onclick = toggle;
+  li.onkeydown = (e) => { if (e.key === 'Enter') toggle(); };
+  return li;
+}
+
+// ---------- Messages enregistrés ⭐ ----------
+function refreshStars() {
+  // Juste l'étoile à côté de l'heure : on redessine la conversation ouverte
+  if (openChatId && currentMsgs.length) renderMessages(currentMsgs, { older: true });
+}
+async function toggleStar(msgId) {
+  const chatId = openChatId;
+  const on = !stars.includes(msgId);
+  try {
+    const r = await api.call('star', { chatId, msgId, starred: on });
+    stars = r?.stars || stars;
+    refreshStars();
+    toast(on ? 'Message enregistré ⭐' : 'Retiré des favoris');
+  } catch (err) {
+    toast(friendlyError(err));
+  }
+}
+// La liste de mes messages enregistrés (tous, ou ceux d'une conversation)
+async function openStarred(onlyChat = null) {
+  const list = mk('div', 'star-list');
+  list.append(mk('p', 'settings-note', 'Chargement…'));
+  const close = mk('button', 'btn ghost', 'Fermer');
+  close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  const c0 = onlyChat && chats.find((x) => x.id === onlyChat);
+  openGroupDialog(c0 ? `⭐ Enregistrés · ${chatTitle(c0)}` : '⭐ Messages enregistrés', [list], [close]);
+  try {
+    const { msgs } = await api.call('starred');
+    list.replaceChildren();
+    const shown = msgs.filter((m) => !onlyChat || m.chatId === onlyChat);
+    if (!shown.length) {
+      list.append(mk('p', 'settings-note', 'Aucun message enregistré. Dans une conversation, ouvre le menu d’un message (clic droit ou appui long) puis « Enregistrer ⭐ ».'));
+      return;
+    }
+    for (const m of shown) {
+      const c = chats.find((x) => x.id === m.chatId);
+      if (!c) continue;
+      const row = mk('div', 'star-row');
+      const go = mk('button', 'star-go');
+      go.type = 'button';
+      const head = mk('span', 'hit-head');
+      const where = onlyChat ? nameOfUid(m.from) : `${chatTitle(c)} · ${nameOfUid(m.from)}`;
+      head.append(mk('strong', '', where), mk('small', '', `${shortTime(toDate(m.at))} ${toDate(m.at).getFullYear() !== new Date().getFullYear() ? toDate(m.at).getFullYear() : ''}`.trim()));
+      go.append(head, mk('span', 'hit-text', snippetOf(m) || 'Message'));
+      go.onclick = () => { groupDialog.close(); openChatAt(m.chatId, m.id); };
+      const rm = mk('button', 'icon-btn');
+      rm.type = 'button';
+      rm.title = 'Retirer des favoris';
+      rm.setAttribute('aria-label', 'Retirer des favoris');
+      rm.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+      rm.onclick = async () => {
+        try {
+          const r = await api.call('star', { chatId: m.chatId, msgId: m.id, starred: false });
+          stars = r?.stars || stars;
+          row.remove();
+          refreshStars();
+          if (!list.querySelector('.star-row')) list.append(mk('p', 'settings-note', 'Plus aucun message enregistré.'));
+        } catch (err) { toast(friendlyError(err)); }
+      };
+      row.append(go, rm);
+      list.append(row);
+    }
+  } catch (err) {
+    list.replaceChildren(mk('p', 'msg', friendlyError(err)));
+  }
+}
+// Ouvrir une conversation directement sur un message
+async function openChatAt(chatId, msgId) {
+  if (openChatId !== chatId) openChat(chatId);
+  try { await chatLoading; } catch {}
+  if (openChatId === chatId) goToMessage(msgId);
+}
+
+// ---------- Message épinglé (en haut de la conversation, pour tout le monde) ----------
+const pinnedBar = mk('div', 'pinned-bar');
+pinnedBar.hidden = true;
+$('chatFlags').after(pinnedBar);
+function paintPinnedBar() {
+  const c = chats.find((x) => x.id === openChatId);
+  const p = c?.accepted && c.pinned;
+  pinnedBar.hidden = !p;
+  pinnedBar.replaceChildren();
+  if (!p) return;
+  const go = mk('button', 'pinned-go');
+  go.type = 'button';
+  go.title = 'Voir le message épinglé';
+  const ico = mk('span', 'pinned-ico');
+  ico.innerHTML = ICONS.pin;
+  const txt = mk('span', 'pinned-text');
+  txt.append(mk('strong', '', `Épinglé · ${nameOfUid(p.from)}`), mk('span', '', p.text || 'Message'));
+  go.append(ico, txt);
+  go.onclick = () => goToMessage(p.id);
+  const x = mk('button', 'icon-btn');
+  x.type = 'button';
+  x.title = 'Détacher';
+  x.setAttribute('aria-label', 'Détacher le message épinglé');
+  x.innerHTML = '<svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>';
+  x.hidden = !!chatBlocked(c);
+  x.onclick = () => togglePinMsg(p.id);
+  pinnedBar.append(go, x);
+}
+async function togglePinMsg(msgId) {
+  const c = chats.find((x) => x.id === openChatId);
+  if (!c) return;
+  const unpin = c.pinned?.id === msgId;
+  try {
+    await api.call('pinMsg', { chatId: c.id, msgId: unpin ? null : msgId });
+    toast(unpin ? 'Message détaché' : 'Message épinglé 📌');
+  } catch (err) {
+    toast(friendlyError(err));
+  }
+}
+
+// ---------- Profil d'un ami et surnom ----------
+function onNicks() {
+  renderLists();
+  const c = chats.find((x) => x.id === openChatId);
+  if (c) { renderChatState(c); renderMessages(currentMsgs, { older: true }); }
+}
+function openProfile(uid) {
+  const c = chats.find((x) => x.id === chatIdWith(uid));
+  const name = realName(uid);
+  const box = mk('div', 'profile');
+  const av = mk('span', 'avatar big');
+  paintAvatar(av, name, uid);
+  if (isOnline(uid)) av.classList.add('online');
+  const who = mk('div', 'profile-who');
+  who.append(mk('strong', '', nicks[uid] || name));
+  if (nicks[uid]) who.append(mk('small', '', `@${name}`));
+  const st = peopleStatus.get(uid);
+  if (st) who.append(mk('span', 'mood', st));
+  const seen = statusText(uid);
+  if (seen) who.append(mk('small', isOnline(uid) ? 'online-txt' : '', seen));
+  box.append(av, who);
+  const body = [box];
+  if (c?.accepted) body.push(mk('p', 'settings-note', `Amis depuis le ${toDate(c.createdAt).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' })}`));
+
+  // Surnom (moi seul le vois)
+  body.push(mk('h3', '', 'Surnom'));
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.maxLength = 30;
+  input.value = nicks[uid] || '';
+  input.placeholder = `ex. ${name} 🦊`;
+  input.setAttribute('aria-label', 'Surnom');
+  const save = mk('button', 'btn primary small', 'Enregistrer');
+  save.type = 'button';
+  const msg = mk('p', 'msg');
+  const saveNick = async (nick) => {
+    save.disabled = true;
+    try {
+      const r = await api.call('nick', { other: uid, nick });
+      nicks = r?.nicks || nicks;
+      onNicks();
+      toast(nick ? `Surnom enregistré : ${nick}` : 'Surnom retiré');
+      openProfile(uid);
+    } catch (err) {
+      save.disabled = false;
+      setMsg(msg, friendlyError(err));
+    }
+  };
+  save.onclick = () => saveNick(input.value.trim());
+  input.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); save.click(); } };
+  const row = mk('div', 'inline-row');
+  row.append(input, save);
+  body.push(row, mk('p', 'settings-note', `Toi seul vois ce surnom. ${name} garde son pseudo pour les autres.`));
+  if (nicks[uid]) {
+    const rm = mk('button', 'btn ghost tiny', 'Retirer le surnom');
+    rm.type = 'button';
+    rm.onclick = () => saveNick('');
+    body.push(rm);
+  }
+  body.push(msg);
+
+  const foot = [];
+  if (c?.accepted) {
+    const starsBtn = mk('button', 'btn ghost small', '⭐ Enregistrés');
+    starsBtn.type = 'button';
+    starsBtn.onclick = () => openStarred(c.id);
+    foot.push(starsBtn);
+    if (openChatId !== c.id) {
+      const talk = mk('button', 'btn primary small', 'Discuter');
+      talk.type = 'button';
+      talk.onclick = () => { groupDialog.close(); openChat(c.id); };
+      foot.push(talk);
+    }
+  }
+  const close = mk('button', 'btn ghost small', 'Fermer');
+  close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  foot.push(close);
+  openGroupDialog('Profil', body, foot);
+}
+
+// ---------- Mini-jeux ----------
+const GAME_NAMES = { dice: '🎲 Lancer de dé', coin: '🪙 Pile ou face', ball: '🎱 Boule magique', ttt: '❌⭕ Morpion', rps: '✊ Pierre-feuille-ciseaux' };
+const DICE_FACES = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
+const RPS_EMOJI = { r: '✊', p: '✋', s: '✌️' };
+const RPS_NAME = { r: 'Pierre', p: 'Feuille', s: 'Ciseaux' };
+function gameLabel(g) { return GAME_NAMES[g?.type] || '🎮 Jeu'; }
+
+function sendGame(game, preview) {
+  const chatId = openChatId;
+  if (!chatId) return;
+  sendMessage(chatId, { game, preview: { game: preview } }).catch((err) => toast(friendlyError(err)));
+}
+async function playMove(msgId, data) {
+  try { await api.call('play', { chatId: openChatId, msgId, ...data }); }
+  catch (err) { toast(friendlyError(err)); }
+}
+// Pierre, feuille ou ciseaux ? (pour lancer une partie, ou pour répondre)
+function rpsButtons(onPick) {
+  const row = mk('div', 'rps-picks');
+  for (const k of ['r', 'p', 's']) {
+    const b = mk('button', 'rps-pick');
+    b.type = 'button';
+    b.title = RPS_NAME[k];
+    b.setAttribute('aria-label', RPS_NAME[k]);
+    b.append(mk('span', 'rps-emoji', RPS_EMOJI[k]), mk('small', '', RPS_NAME[k]));
+    b.onclick = (e) => { e.stopPropagation(); onPick(k); };
+    row.append(b);
+  }
+  return row;
+}
+
+function gameCard(m) {
+  const g = m.game;
+  const box = mk('div', `game game-${g.type}`);
+  box.append(mk('small', 'game-title', gameLabel(g)));
+  const who = nameOfUid(m.from);
+  if (g.pending) { box.append(mk('div', 'game-big rolling', g.type === 'coin' ? '🪙' : g.type === 'ball' ? '🎱' : '🎲')); return box; }
+
+  if (g.type === 'dice') {
+    box.append(mk('div', 'game-big dice-face', DICE_FACES[g.v - 1] || '🎲'));
+    box.append(mk('div', 'game-status', `${who === 'Toi' ? 'Tu as' : who + ' a'} fait ${g.v} !`));
+  } else if (g.type === 'coin') {
+    box.append(mk('div', 'game-big coin-face', '🪙'));
+    box.append(mk('div', 'game-status', `${g.v === 'pile' ? 'Pile' : 'Face'} !`));
+  } else if (g.type === 'ball') {
+    box.append(mk('div', 'ball-q', `« ${g.q} »`));
+    const a = mk('div', 'ball-a');
+    a.append(mk('span', 'game-big', '🎱'), mk('strong', '', g.v));
+    box.append(a);
+  } else if (g.type === 'ttt') {
+    box.append(tttBoard(m));
+  } else if (g.type === 'rps') {
+    box.append(rpsBoard(m));
+  }
+  return box;
+}
+
+function tttBoard(m) {
+  const g = m.game;
+  const wrap = mk('div', 'ttt-wrap');
+  const players = mk('div', 'ttt-players');
+  players.append(mk('span', g.turn === 'x' && !g.win ? 'turn' : '', `❌ ${nameOfUid(g.x)}`),
+    mk('span', g.turn === 'o' && !g.win ? 'turn' : '', `⭕ ${g.o ? nameOfUid(g.o) : '…'}`));
+  const turnUid = g.turn === 'x' ? g.x : g.o;
+  const myTurn = !g.win && !m.pending && (turnUid === me.uid || (g.turn === 'o' && !g.o && g.x !== me.uid));
+  const grid = mk('div', 'ttt');
+  for (let i = 0; i < 9; i++) {
+    const v = g.b[i];
+    const cell = mk('button', 'ttt-cell' + (g.line?.includes(i) ? ' win' : '') + (v !== '.' ? ' full' : ''), v === 'x' ? '❌' : v === 'o' ? '⭕' : '');
+    cell.type = 'button';
+    cell.disabled = !myTurn || v !== '.';
+    cell.setAttribute('aria-label', `Case ${i + 1}${v === 'x' ? ' : croix' : v === 'o' ? ' : rond' : ''}`);
+    cell.onclick = (e) => {
+      e.stopPropagation();
+      grid.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      cell.textContent = g.turn === 'x' ? '❌' : '⭕';
+      playMove(m.id, { cell: i });
+    };
+    grid.append(cell);
+  }
+  let status;
+  if (g.win === 'draw') status = 'Match nul 🤝';
+  else if (g.win) {
+    const w = g.win === 'x' ? g.x : g.o;
+    status = w === me.uid ? 'Tu as gagné ! 🎉' : `${nameOfUid(w)} a gagné ! 🏆`;
+  } else if (myTurn) status = 'À toi de jouer !';
+  else if (!g.o) status = g.x === me.uid ? 'En attente d’un adversaire…' : `Au tour de ${nameOfUid(g.x)}…`;
+  else if (g.x !== me.uid && g.o !== me.uid) status = `Partie entre ${nameOfUid(g.x)} et ${nameOfUid(g.o)}`;
+  else status = `Au tour de ${nameOfUid(turnUid)}…`;
+  wrap.append(players, grid, mk('div', 'game-status' + (myTurn ? ' go' : ''), status));
+  if (g.win && (g.x === me.uid || g.o === me.uid)) wrap.append(againButton(() => startTtt()));
+  return wrap;
+}
+
+function rpsBoard(m) {
+  const g = m.game;
+  const wrap = mk('div', 'rps-wrap');
+  if (g.done) {
+    const [a, b] = Object.keys(g.picks);
+    const duel = mk('div', 'rps-duel');
+    for (const u of [a, b]) {
+      const side = mk('div', 'rps-side' + (g.winner === u ? ' won' : ''));
+      side.append(mk('span', 'rps-emoji', RPS_EMOJI[g.picks[u]]), mk('small', '', nameOfUid(u)));
+      duel.append(side);
+    }
+    duel.insertBefore(mk('span', 'rps-vs', 'contre'), duel.lastChild);
+    wrap.append(duel);
+    let status = 'Égalité ! 🤝';
+    if (g.winner) status = g.winner === me.uid ? 'Tu as gagné ! 🎉' : `${nameOfUid(g.winner)} a gagné ! 🏆`;
+    wrap.append(mk('div', 'game-status', status));
+    if (a === me.uid || b === me.uid) wrap.append(againButton(() => openRpsPick()));
+    return wrap;
+  }
+  const picked = g.picked || [];
+  if (picked.includes(me.uid)) {
+    wrap.append(mk('div', 'game-status', m.pending ? 'Envoi…' : 'Tu as choisi en secret 🤫 En attente de l’autre…'));
+  } else {
+    wrap.append(mk('div', 'game-status go', `${nameOfUid(g.a)} a choisi en secret 🤫 À toi !`));
+    wrap.append(rpsButtons((k) => {
+      wrap.querySelectorAll('button').forEach((b) => { b.disabled = true; });
+      playMove(m.id, { pick: k });
+    }));
+  }
+  return wrap;
+}
+
+function againButton(fn) {
+  const b = mk('button', 'btn ghost tiny game-again', '🔁 Revanche');
+  b.type = 'button';
+  b.onclick = (e) => { e.stopPropagation(); fn(); };
+  return b;
+}
+function startTtt() {
+  sendGame({ type: 'ttt' }, { type: 'ttt', x: me.uid, o: null, b: '.........', turn: 'x', win: null, line: null });
+}
+function openRpsPick() {
+  const done = () => groupDialog.close();
+  const body = [mk('p', 'settings-note', 'Ton choix reste secret jusqu’à ce que l’autre ait joué.'), rpsButtons((k) => {
+    done();
+    sendGame({ type: 'rps', pick: k }, { type: 'rps', a: me.uid, picked: [me.uid] });
+  })];
+  const cancel = mk('button', 'btn ghost', 'Annuler');
+  cancel.type = 'button';
+  cancel.onclick = done;
+  openGroupDialog('✊ Pierre, feuille ou ciseaux ?', body, [cancel]);
+}
+function openBallDialog() {
+  const q = document.createElement('input');
+  q.type = 'text';
+  q.maxLength = 150;
+  q.placeholder = 'ex. Est-ce qu’il va neiger demain ?';
+  q.setAttribute('aria-label', 'Ta question');
+  const msg = mk('p', 'msg');
+  const ask = mk('button', 'btn primary', 'Demander 🎱');
+  ask.type = 'button';
+  ask.onclick = () => {
+    const question = q.value.trim();
+    if (!question) { setMsg(msg, 'Pose une question.'); q.focus(); return; }
+    groupDialog.close();
+    sendGame({ type: 'ball', q: question }, { type: 'ball', pending: true });
+  };
+  q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); ask.click(); } };
+  const cancel = mk('button', 'btn ghost', 'Annuler');
+  cancel.type = 'button';
+  cancel.onclick = () => groupDialog.close();
+  openGroupDialog('🎱 Boule magique', [mk('p', 'settings-note', 'Pose une question qui se répond par oui ou non : la boule magique répond pour tout le monde.'), q, msg], [cancel, ask]);
+  setTimeout(() => q.focus(), 50);
+}
+function openGamesDialog() {
+  if (!openChatId) return;
+  const done = () => groupDialog.close();
+  const grid = mk('div', 'games-grid');
+  const tile = (emoji, title, sub, fn) => {
+    const b = mk('button', 'game-tile');
+    b.type = 'button';
+    b.append(mk('span', 'game-tile-emoji', emoji), mk('strong', '', title), mk('small', '', sub));
+    b.onclick = fn;
+    grid.append(b);
+  };
+  tile('🎲', 'Dé', 'Lance un dé de 1 à 6', () => { done(); sendGame({ type: 'dice' }, { type: 'dice', pending: true }); });
+  tile('🪙', 'Pile ou face', 'Pour se départager', () => { done(); sendGame({ type: 'coin' }, { type: 'coin', pending: true }); });
+  tile('🎱', 'Boule magique', 'Elle répond à tes questions', openBallDialog);
+  tile('❌', 'Morpion', 'Aligne 3 symboles', () => { done(); startTtt(); });
+  tile('✊', 'Pierre-feuille-ciseaux', 'Choix secret, puis duel', openRpsPick);
+  const cancel = mk('button', 'btn ghost', 'Fermer');
+  cancel.type = 'button';
+  cancel.onclick = done;
+  openGroupDialog('🎮 Jouer', [grid, mk('p', 'settings-note', 'Le hasard est tiré par le serveur : personne ne peut tricher !')], [cancel]);
+}
+
+// ---------- Messages programmés ⏰ ----------
+let scheduleList = null; // la liste dans la fenêtre ouverte (pour la mettre à jour en direct)
+function localInputValue(d) {
+  const p = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+function whenLabel(ms) {
+  const d = new Date(ms - serverOffset);
+  const today = new Date();
+  const tomorrow = new Date(); tomorrow.setDate(today.getDate() + 1);
+  if (d.toDateString() === today.toDateString()) return `aujourd’hui à ${hhmm(d)}`;
+  if (d.toDateString() === tomorrow.toDateString()) return `demain à ${hhmm(d)}`;
+  return `le ${d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' })} à ${hhmm(d)}`;
+}
+function openScheduleDialog() {
+  const chatId = openChatId;
+  const c = chats.find((x) => x.id === chatId);
+  if (!c?.accepted) return;
+  const text = document.createElement('textarea');
+  text.rows = 3;
+  text.maxLength = 1000;
+  text.placeholder = 'ex. Joyeux anniversaire ! 🎂';
+  text.setAttribute('aria-label', 'Message à programmer');
+  text.value = editingId ? '' : textarea.value.trim();
+  const fromComposer = !!text.value;
+
+  const when = document.createElement('input');
+  when.type = 'datetime-local';
+  when.setAttribute('aria-label', 'Date et heure d’envoi');
+  const start = new Date(Date.now() + 60 * 60 * 1000);
+  start.setMinutes(Math.ceil(start.getMinutes() / 5) * 5, 0, 0);
+  when.value = localInputValue(start);
+  when.min = localInputValue(new Date(Date.now() + 60 * 1000));
+
+  const chips = mk('div', 'status-chips');
+  const chip = (label, d) => {
+    const b = mk('button', 'chip', label);
+    b.type = 'button';
+    b.onclick = () => { when.value = localInputValue(d); };
+    chips.append(b);
+  };
+  const at = (days, h, m = 0) => { const d = new Date(); d.setDate(d.getDate() + days); d.setHours(h, m, 0, 0); return d; };
+  chip('Dans 1 h', new Date(Date.now() + 60 * 60 * 1000));
+  if (new Date().getHours() < 19) chip('Ce soir 20:00', at(0, 20));
+  chip('Demain 8:00', at(1, 8));
+  chip('Demain 18:00', at(1, 18));
+
+  const msg = mk('p', 'msg');
+  const go = mk('button', 'btn primary', 'Programmer ⏰');
+  go.type = 'button';
+  go.onclick = async () => {
+    const t = text.value.trim();
+    const local = new Date(when.value).getTime();
+    if (!t) { setMsg(msg, 'Écris le message.'); text.focus(); return; }
+    if (!Number.isFinite(local)) { setMsg(msg, 'Choisis une date et une heure.'); return; }
+    if (local < Date.now() + 30 * 1000) { setMsg(msg, 'Choisis une heure dans le futur.'); return; }
+    go.disabled = true;
+    try {
+      const r = await api.call('schedule', { chatId, text: t, at: Math.round(local + serverOffset) });
+      scheduled = r?.list || scheduled;
+      if (fromComposer && openChatId === chatId && textarea.value.trim() === t) {
+        textarea.value = '';
+        clearDraft(chatId);
+        autoGrow();
+        paintComposer();
+      }
+      text.value = '';
+      setMsg(msg, `C’est noté : envoyé ${whenLabel(Math.round(local + serverOffset))}.`, true);
+      paintChatFlags();
+      refreshScheduleDialog();
+    } catch (err) {
+      setMsg(msg, friendlyError(err));
+    } finally {
+      go.disabled = false;
+    }
+  };
+
+  scheduleList = mk('div', 'sched-list');
+  scheduleList.dataset.chat = chatId;
+  const close = mk('button', 'btn ghost', 'Fermer');
+  close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  openGroupDialog(`⏰ Programmer · ${chatTitle(c)}`, [
+    mk('h3', '', 'Message'), text,
+    mk('h3', '', 'Quand ?'), when, chips,
+    mk('p', 'settings-note', 'Il part tout seul à l’heure choisie, même si Papote est fermé.'),
+    msg,
+    mk('h3', '', 'Déjà programmés'), scheduleList,
+  ], [close, go]);
+  refreshScheduleDialog();
+  setTimeout(() => (text.value ? when : text).focus(), 50);
+}
+function refreshScheduleDialog() {
+  if (!scheduleList || !scheduleList.isConnected || !groupDialog.open) { scheduleList = null; return; }
+  const chatId = scheduleList.dataset.chat;
+  const mine = scheduled.filter((x) => x.chatId === chatId);
+  scheduleList.replaceChildren();
+  if (!mine.length) { scheduleList.append(mk('p', 'settings-note', 'Aucun message programmé ici.')); return; }
+  for (const s of mine) {
+    const row = mk('div', 'sched-row');
+    const info = mk('div', 'sched-info');
+    info.append(mk('small', '', `⏰ ${whenLabel(s.at)}`), mk('span', '', s.text.length > 140 ? s.text.slice(0, 140) + '…' : s.text));
+    const now = mk('button', 'btn ghost tiny', 'Envoyer');
+    now.type = 'button';
+    now.title = 'Envoyer tout de suite';
+    now.onclick = async () => {
+      now.disabled = true;
+      try { await api.call('sendNow', { schedId: s.id }); toast('Message envoyé'); }
+      catch (err) { now.disabled = false; toast(friendlyError(err)); }
+    };
+    const rm = mk('button', 'btn ghost tiny danger-txt', 'Annuler');
+    rm.type = 'button';
+    rm.onclick = async () => {
+      rm.disabled = true;
+      try { const r = await api.call('unschedule', { schedId: s.id }); scheduled = r?.list || scheduled; paintChatFlags(); refreshScheduleDialog(); }
+      catch (err) { rm.disabled = false; toast(friendlyError(err)); }
+    };
+    row.append(info, now, rm);
+    scheduleList.append(row);
+  }
+}
+
+// ---------- Raccourcis clavier (ordinateur) ----------
+function moveChat(step) {
+  const ids = [...$('friendsList').querySelectorAll('li.friend[data-chat]')].map((li) => li.dataset.chat);
+  if (!ids.length) return;
+  const i = ids.indexOf(openChatId);
+  const next = i < 0 ? (step > 0 ? 0 : ids.length - 1) : (i + step + ids.length) % ids.length;
+  openChat(ids[next]);
+}
+function openShortcuts() {
+  const rows = [
+    ['Ctrl + K', 'Chercher un ami'],
+    ['Alt + ↑ / ↓', 'Conversation précédente / suivante'],
+    ['Ctrl + F', 'Chercher dans la conversation'],
+    ['↑ (zone vide)', 'Modifier ton dernier message'],
+    ['Entrée', 'Envoyer'],
+    ['Maj + Entrée', 'Aller à la ligne'],
+    ['Échap', 'Fermer / annuler'],
+    ['?', 'Cette aide'],
+  ];
+  const table = mk('div', 'keys');
+  for (const [k, what] of rows) {
+    const r = mk('div', 'key-row');
+    const kbd = mk('span', 'kbds');
+    k.split(' + ').forEach((part, i) => { if (i) kbd.append(' + '); kbd.append(mk('kbd', '', part)); });
+    r.append(kbd, mk('span', '', what));
+    table.append(r);
+  }
+  const fmt = mk('div', 'keys');
+  for (const [k, what, tag] of [['*gras*', 'gras', 'strong'], ['_italique_', 'italique', 'em'], ['~barré~', 'barré', 's'], ['`code`', 'code', 'code']]) {
+    const r = mk('div', 'key-row');
+    r.append(mk('code', 'raw', k), mk(tag, 'fmt', what));
+    fmt.append(r);
+  }
+  const close = mk('button', 'btn ghost', 'Fermer');
+  close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  openGroupDialog('⌨️ Raccourcis', [table, mk('h3', '', 'Mise en forme des messages'), fmt,
+    mk('p', 'settings-note', 'Les liens (https://…) deviennent cliquables tout seuls.')], [close]);
+}
+document.addEventListener('keydown', (e) => {
+  if (!me || $('app').hidden || call) return;
+  const typing = !!e.target.closest?.('input, textarea, select, [contenteditable="true"]');
+  const mod = e.ctrlKey || e.metaKey;
+  const key = e.key.toLowerCase();
+  if (mod && !e.shiftKey && !e.altKey && key === 'k') {
+    e.preventDefault();
+    if (document.querySelector('dialog[open]')) return;
+    if (openChatId && matchMedia('(max-width: 760px)').matches) closeChat();
+    const input = $('addForm').username;
+    input.focus();
+    input.select();
+  } else if (e.altKey && !mod && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+    if (document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    moveChat(e.key === 'ArrowDown' ? 1 : -1);
+  } else if (mod && !e.shiftKey && !e.altKey && key === 'f' && openChatId && !$('searchBtn').hidden) {
+    if (document.querySelector('dialog[open]')) return;
+    e.preventDefault();
+    openSearch();
+  } else if (e.key === '?' && !typing && !mod && !document.querySelector('dialog[open]')) {
+    e.preventDefault();
+    openShortcuts();
+  }
+});
+
+// Boutons de la barre du haut
+$('starsBtn').addEventListener('click', () => openStarred());
+$('keysBtn').addEventListener('click', openShortcuts);
 
 refreshSettingsUI();
 boot();

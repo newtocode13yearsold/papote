@@ -234,6 +234,7 @@ export const api = {
     return new Promise((resolve, reject) => {
       if (!wanted) { reject(new ApiError('logged-out')); return; }
       const id = nextId++;
+      // (attention : "id" et "op" sont réservés, une donnée qui s'appelle "id" serait écrasée)
       const p = { frame: JSON.stringify({ ...data, id, op }), resolve, reject, retry, sent: false };
       pending.set(id, p);
       if (ready && ws?.readyState === WebSocket.OPEN) { ws.send(p.frame); p.sent = true; }

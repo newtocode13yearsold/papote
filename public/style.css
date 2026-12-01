@@ -90,7 +90,7 @@ input, textarea { font: inherit; color: inherit; }
 .form { display: flex; flex-direction: column; gap: 14px; }
 .form label { display: flex; flex-direction: column; gap: 6px; font-weight: 600; font-size: 14px; }
 .form small { font-weight: 400; color: var(--muted); font-size: 12px; }
-input[type=email], input[type=text], input[type=password], textarea {
+input[type=email], input[type=text], input[type=password], input[type=datetime-local], textarea {
   width: 100%;
   padding: 12px 14px;
   border-radius: 12px;
@@ -849,3 +849,113 @@ body.in-call { overflow: hidden; }
 .bubble.sticker .sticker-img { background: none !important; border-radius: 0; }
 .bubble.sticker .sticker-img { cursor: default; }
 .call-screen.incoming #localVideo { display: none; }
+
+/* ---------- Nouveautés : non lus, archives, brouillons ---------- */
+.dot.count { width: auto; height: 20px; min-width: 20px; padding: 0 6px; border-radius: 999px; color: var(--on-accent); font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+.dot.quiet { background: var(--muted); color: var(--panel); }
+.friend.archived { opacity: .85; }
+.archive-row .archive-ico { background: var(--panel-2); color: var(--muted); display: flex; align-items: center; justify-content: center; }
+.archive-row .archive-ico svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.archive-row .name .nm { color: var(--muted); }
+.friend .preview.draft b { color: var(--danger); font-weight: 700; }
+
+/* ---------- Liens et mise en forme dans les messages ---------- */
+.msg-link { color: inherit; text-decoration: underline; text-underline-offset: 2px; overflow-wrap: anywhere; }
+.bubble:not(.me) .msg-link { color: var(--accent-text); }
+.fmt { white-space: pre-wrap; }
+code.fmt, .keys code.raw { font-family: ui-monospace, Consolas, monospace; font-size: .9em; background: color-mix(in srgb, currentColor 12%, transparent); padding: 1px 5px; border-radius: 5px; }
+
+/* ---------- Message épinglé ---------- */
+.pinned-bar { display: flex; align-items: center; gap: 4px; padding: 4px 8px 4px 12px; background: var(--panel); border-bottom: 1px solid var(--line); }
+.pinned-bar[hidden] { display: none; }
+.pinned-go { flex: 1; min-width: 0; display: flex; align-items: center; gap: 10px; border: 0; background: none; color: var(--text); font: inherit; text-align: left; padding: 4px; border-radius: 10px; cursor: pointer; }
+.pinned-go:hover { background: var(--panel-2); }
+.pinned-ico { flex: none; width: 30px; height: 30px; border-radius: 50%; background: var(--accent-soft); color: var(--accent-text); display: flex; align-items: center; justify-content: center; }
+.pinned-ico svg { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pinned-text { min-width: 0; display: flex; flex-direction: column; font-size: 13px; }
+.pinned-text strong { color: var(--accent-text); font-size: 12px; }
+.pinned-text span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+
+/* ---------- Bandeaux cliquables (messages programmés) ---------- */
+.chat-flags .flag-btn { border: 0; font: inherit; cursor: pointer; }
+.chat-flags .flag-btn:hover { text-decoration: underline; }
+
+/* ---------- Messages enregistrés ---------- */
+.star-list { display: flex; flex-direction: column; gap: 2px; max-height: 60vh; overflow-y: auto; margin: 0 -8px; }
+.star-row { display: flex; align-items: center; gap: 4px; border-radius: 12px; }
+.star-row:hover { background: var(--panel-2); }
+.star-go { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 8px 10px; cursor: pointer; }
+.star-go .hit-text { color: var(--text); }
+
+/* ---------- Profil ---------- */
+.profile { display: flex; align-items: center; gap: 16px; margin-bottom: 4px; }
+.profile-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.profile-who strong { font-size: 20px; overflow-wrap: anywhere; }
+.profile-who small { color: var(--muted); }
+.profile-who .mood { font-size: 14px; }
+.profile-who .online-txt { color: var(--ok); font-weight: 600; }
+.danger-txt { color: var(--danger); }
+
+/* ---------- Mini-jeux ---------- */
+.bubble.game-msg { min-width: min(240px, 75vw); }
+.game { display: flex; flex-direction: column; align-items: center; gap: 6px; white-space: normal; text-align: center; padding: 2px 0; }
+.game-title { opacity: .75; font-weight: 700; font-size: 12px; }
+.game-big { font-size: 52px; line-height: 1.1; }
+.game-status { font-weight: 700; }
+.game-status.go { animation: pulse 1.4s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .55; } }
+.game .rolling { animation: roll .6s linear infinite; }
+@keyframes roll { to { transform: rotate(360deg); } }
+.bubble.new .dice-face { animation: dice .7s cubic-bezier(.3, 1.6, .5, 1); }
+@keyframes dice { from { transform: rotate(-540deg) scale(.3); opacity: 0; } }
+.bubble.new .coin-face { animation: coin .8s ease-out; }
+@keyframes coin { from { transform: rotateY(1080deg) translateY(-30px); } 60% { transform: rotateY(200deg) translateY(-10px); } }
+.ball-q { font-style: italic; overflow-wrap: anywhere; }
+.ball-a { display: flex; align-items: center; gap: 10px; }
+.ball-a .game-big { font-size: 38px; }
+.bubble.new .ball-a { animation: pop .5s ease-out; }
+.ttt-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.ttt-players { display: flex; gap: 12px; font-size: 13px; }
+.ttt-players span { opacity: .65; }
+.ttt-players span.turn { opacity: 1; font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }
+.ttt { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); gap: 4px; }
+.ttt-cell { border: 2px solid color-mix(in srgb, currentColor 30%, transparent); background: color-mix(in srgb, currentColor 8%, transparent); color: inherit; border-radius: 10px; font-size: 26px; line-height: 1; padding: 0; cursor: pointer; }
+.ttt-cell:not(:disabled):hover { background: color-mix(in srgb, currentColor 20%, transparent); border-color: currentColor; }
+.ttt-cell:disabled { cursor: default; }
+.ttt-cell.full { animation: pop .2s ease-out; }
+.ttt-cell.win { background: var(--ok); border-color: var(--ok); }
+.rps-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.rps-picks { display: flex; gap: 8px; justify-content: center; }
+.rps-pick { display: flex; flex-direction: column; align-items: center; gap: 2px; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); background: color-mix(in srgb, currentColor 8%, transparent); color: inherit; font: inherit; border-radius: 14px; padding: 6px 10px; cursor: pointer; min-width: 64px; transition: transform .1s; }
+dialog .rps-pick { color: var(--text); }
+.rps-pick:not(:disabled):hover { border-color: currentColor; transform: translateY(-2px); }
+.rps-pick small { font-size: 11px; font-weight: 600; }
+.rps-emoji { font-size: 30px; line-height: 1.1; }
+.rps-duel { display: flex; align-items: center; gap: 12px; }
+.rps-side { display: flex; flex-direction: column; align-items: center; opacity: .6; }
+.rps-side.won { opacity: 1; transform: scale(1.15); }
+.rps-side .rps-emoji { font-size: 40px; }
+.bubble.new .rps-side { animation: pop .4s ease-out; }
+.rps-vs { font-size: 12px; opacity: .7; }
+.game-again { margin-top: 2px; color: inherit; }
+.games-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
+.game-tile { display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; border-radius: 16px; padding: 12px 8px; cursor: pointer; text-align: center; }
+.game-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
+.game-tile-emoji { font-size: 34px; }
+.game-tile small { color: var(--muted); font-size: 12px; }
+
+/* ---------- Messages programmés ---------- */
+dialog textarea { width: 100%; resize: vertical; font: inherit; }
+dialog input[type="datetime-local"] { width: 100%; }
+.sched-list { display: flex; flex-direction: column; gap: 6px; }
+.sched-row { display: flex; align-items: center; gap: 6px; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; }
+.sched-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.sched-info small { color: var(--accent-text); font-weight: 700; }
+.sched-info span { overflow-wrap: anywhere; font-size: 14px; }
+
+/* ---------- Raccourcis clavier ---------- */
+.keys { display: flex; flex-direction: column; gap: 6px; }
+.key-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-size: 14px; }
+.kbds { white-space: nowrap; color: var(--muted); }
+kbd { display: inline-block; font: 600 12px/1 ui-monospace, Consolas, monospace; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 4px 7px; }
+@media (hover: none) { .keys-btn { display: none; } }

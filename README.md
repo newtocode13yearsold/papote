@@ -11,6 +11,23 @@ réactions, répondre à un message, **modifier ou supprimer** ses messages, « 
 **chercher** un mot, **épingler** la conversation en haut de la liste. Chacun peut mettre une
 **photo de profil** (Personnaliser). Les **notifications** arrivent même quand Papote est fermé.
 
+Et aussi :
+
+- **Mise en forme** : `*gras*`, `_italique_`, `~barré~`, `` `code` ``, et les liens deviennent cliquables.
+- **Brouillons** : ce que tu commences à écrire reste là quand tu changes de conversation.
+- **Non lus** : le nombre de messages pas lus s'affiche à côté de chaque conversation ;
+  on peut aussi « Marquer comme non lu » (menu ⋮).
+- **Archiver** une conversation pour ranger la liste (elle revient dans « Archivées »).
+- **Messages enregistrés ⭐** : garde un message pour le retrouver plus tard (bouton étoile en haut).
+- **Épingler un message** en haut de la conversation, pour tout le monde.
+- **Profil et surnom** : touche le nom en haut de la conversation pour voir le profil d'un ami
+  et lui donner un surnom que toi seul vois.
+- **Mini-jeux** (menu +) : dé 🎲, pile ou face 🪙, boule magique 🎱, morpion ❌⭕ et
+  pierre-feuille-ciseaux ✊. Le hasard est tiré par le serveur, donc personne ne peut tricher.
+- **Messages programmés ⏰** (menu +) : choisis l'heure, le message part tout seul, même Papote fermé.
+- **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
+  ↑ pour modifier ton dernier message.
+
 ## Comment ça marche
 
 Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
