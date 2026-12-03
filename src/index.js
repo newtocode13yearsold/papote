@@ -1783,7 +1783,7 @@ const OPS = {
   call(uid, { chatId, kind, data, callId }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && !c.is_group && this.isMember(chatId, uid), 'refused');
-    must(['ring', 'offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'accept'].includes(kind), 'invalid');
+    must(['ring', 'offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'accept', 'screen'].includes(kind), 'invalid');
     must(typeof callId === 'string' && ID_RE.test(callId), 'invalid');
     const other = this.memberUids(chatId).find((u) => u !== uid);
     must(other && !this.isBlocked(uid, other), 'blocked');

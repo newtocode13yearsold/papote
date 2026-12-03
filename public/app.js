@@ -3696,6 +3696,7 @@ const RING_EVERY = 4000;
 const RING_FOR = 45000;
 let call = null; // { id, chatId, peer, video, role, state, pc, local, pendingIce, timers… }
 const endedCalls = new Set();
+const canShareScreen = !!navigator.mediaDevices?.getDisplayMedia;
 const callScreen = $('callScreen');
 
 function callSignal(kind, data = null, c = call) {
@@ -3704,7 +3705,13 @@ function callSignal(kind, data = null, c = call) {
 }
 
 function paintCall() {
-  if (!call) { callScreen.hidden = true; document.body.classList.remove('in-call'); return; }
+  if (!call) {
+    callScreen.hidden = true;
+    callScreen.classList.remove('sharing');
+    $('sharePill').hidden = true;
+    document.body.classList.remove('in-call');
+    return;
+  }
   const name = userName(call.peer);
   callScreen.hidden = false;
   document.body.classList.add('in-call');
@@ -3717,6 +3724,13 @@ function paintCall() {
   $('callAccept').hidden = call.state !== 'incoming';
   $('callMute').hidden = call.state === 'incoming';
   $('callCam').hidden = call.state === 'incoming' || !call.video;
+  const inCall = call.state === 'active' || call.state === 'reconnecting';
+  $('callShare').hidden = !canShareScreen || !inCall;
+  $('callShare').setAttribute('aria-pressed', String(!!call.sharing));
+  $('callShare').title = call.sharing ? 'Arrêter le partage d’écran' : 'Partager mon écran';
+  $('callShare').setAttribute('aria-label', $('callShare').title);
+  $('sharePill').hidden = !call.sharing;
+  paintScreenShare();
   $('callHang').title = call.state === 'incoming' ? 'Refuser' : 'Raccrocher';
   $('callHang').setAttribute('aria-label', $('callHang').title);
   paintCallState();
@@ -3785,8 +3799,20 @@ function makePeer() {
   pc.ontrack = (e) => {
     const st = e.streams[0] || new MediaStream([e.track]);
     if (call !== me2) return;
+    // Le premier flux reçu = micro (+ caméra). Un autre flux ensuite = son écran partagé.
+    if (e.streams[0] && me2.mainStream && st.id !== me2.mainStream) {
+      me2.peerScreen = st;
+      paintScreenShare();
+      return;
+    }
+    if (e.streams[0]) me2.mainStream = st.id;
     if (me2.video) $('remoteVideo').srcObject = st;
     else $('remoteAudio').srcObject = st;
+  };
+  // Renégociation (ex. : partage d'écran ajouté en cours d'appel), une fois l'appel établi
+  pc.onnegotiationneeded = () => {
+    if (call !== me2 || !me2.negotiated) return;
+    sendOffer(me2).catch((err) => console.warn('renegotiate', err));
   };
   const onState = () => {
     if (call !== me2) return;
@@ -3814,6 +3840,17 @@ function makePeer() {
   // Si ça ne se connecte pas en 30 s, on abandonne
   me2.connectTimer = setTimeout(() => { if (call === me2 && me2.state === 'connecting') hangUp('Connexion impossible. Réessaie.'); }, 30000);
   return pc;
+}
+async function sendOffer(c) {
+  const pc = c.pc;
+  c.makingOffer = true;
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+  } finally {
+    c.makingOffer = false;
+  }
+  if (call !== c) return;
+  await callSignal('offer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, c);
 }
 async function flushIce() {
   const c = call;
@@ -3902,6 +3939,8 @@ function endCall(reason = null, { silent = false } = {}) {
   for (const t of ['giveUp', 'lost', 'connectTimer']) clearTimeout(c[t]);
   try { c.pc?.close(); } catch {}
   c.local?.getTracks().forEach((t) => t.stop());
+  c.screenTrack?.stop();
+  $('screenVideo').srcObject = null;
   $('remoteVideo').srcObject = null;
   $('remoteAudio').srcObject = null;
   $('localVideo').srcObject = null;
@@ -3927,6 +3966,70 @@ $('callCam').addEventListener('click', () => {
   $('callCam').setAttribute('aria-pressed', String(off));
   $('callCam').title = off ? 'Réactiver la caméra' : 'Couper la caméra';
   $('localVideo').classList.toggle('off', off);
+});
+
+// ---------- Partage d'écran pendant un appel ----------
+// L'écran part comme une piste vidéo en plus (la caméra continue). Au premier partage on
+// renégocie la connexion ; les fois suivantes on réutilise la même piste (replaceTrack).
+function paintScreenShare() {
+  const v = $('screenVideo');
+  const st = call?.peerSharing ? call.peerScreen : null;
+  if (v.srcObject !== st) v.srcObject = st || null;
+  callScreen.classList.toggle('sharing', !!st);
+}
+
+async function startShare() {
+  const c = call;
+  if (!c?.pc || c.sharing || !(c.state === 'active' || c.state === 'reconnecting')) return;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false });
+  } catch (err) {
+    // Fenêtre de choix fermée : rien à dire
+    if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
+      console.warn('share', err);
+      toast('Impossible de partager l’écran.');
+    }
+    return;
+  }
+  const track = stream.getVideoTracks()[0];
+  if (call !== c || !track || c.sharing) { stream.getTracks().forEach((t) => t.stop()); return; }
+  if ('contentHint' in track) track.contentHint = 'detail'; // du texte net plutôt que de la fluidité
+  // Bouton « Arrêter le partage » du navigateur
+  track.addEventListener('ended', () => { if (call === c && c.screenTrack === track) stopShare(); });
+  try {
+    if (c.screenSender) await c.screenSender.replaceTrack(track);
+    else c.screenSender = c.pc.addTrack(track, stream); // déclenche la renégociation
+  } catch (err) {
+    console.warn('share', err);
+    track.stop();
+    toast('Impossible de partager l’écran.');
+    return;
+  }
+  c.screenTrack = track;
+  c.sharing = true;
+  callSignal('screen', { on: true }, c).catch(() => {});
+  paintCall();
+}
+
+function stopShare() {
+  const c = call;
+  if (!c?.sharing) return;
+  c.sharing = false;
+  c.screenTrack?.stop();
+  c.screenTrack = null;
+  c.screenSender?.replaceTrack(null).catch(() => {});
+  callSignal('screen', { on: false }, c).catch(() => {});
+  paintCall();
+}
+
+$('callShare').addEventListener('click', () => (call?.sharing ? stopShare() : startShare()));
+$('sharePillStop').addEventListener('click', stopShare);
+// Double-clic sur l'écran partagé : plein écran
+$('screenVideo').addEventListener('dblclick', (e) => {
+  const v = e.currentTarget;
+  if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+  else v.requestFullscreen?.().catch(() => {});
 });
 
 // Ce que l'autre navigateur nous envoie (via le serveur)
@@ -3958,27 +4061,37 @@ async function onCallSignal(ev) {
         clearTimeout(mine.giveUp);
         mine.state = 'connecting';
         paintCall();
-        const pc = makePeer();
-        const offer = await pc.createOffer();
-        await pc.setLocalDescription(offer);
-        if (call !== mine) return;
-        await callSignal('offer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, mine);
+        makePeer();
+        await sendOffer(mine);
         break;
       }
       case 'offer': {
-        if (!mine || mine.role !== 'callee' || !mine.pc) return;
-        await mine.pc.setRemoteDescription(data);
+        // Les deux côtés peuvent proposer (partage d'écran). Si les deux le font en même temps,
+        // celui qui a appelé garde sa proposition et celui qui a décroché cède.
+        if (!mine || !mine.pc) return;
+        const pc = mine.pc;
+        const collision = mine.makingOffer || pc.signalingState !== 'stable';
+        if (collision && mine.role === 'caller') return;
+        await pc.setRemoteDescription(data);
         await flushIce();
-        const answer = await mine.pc.createAnswer();
-        await mine.pc.setLocalDescription(answer);
+        await pc.setLocalDescription(await pc.createAnswer());
+        mine.negotiated = true;
         if (call !== mine) return;
-        await callSignal('answer', { type: mine.pc.localDescription.type, sdp: mine.pc.localDescription.sdp }, mine);
+        await callSignal('answer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, mine);
         break;
       }
       case 'answer': {
-        if (!mine || mine.role !== 'caller' || !mine.pc) return;
+        if (!mine || !mine.pc || mine.pc.signalingState !== 'have-local-offer') return;
         await mine.pc.setRemoteDescription(data);
+        mine.negotiated = true;
         await flushIce();
+        break;
+      }
+      case 'screen': {
+        if (!mine) return;
+        mine.peerSharing = !!data?.on;
+        paintScreenShare();
+        if (mine.peerSharing) toast(`${userName(mine.peer)} partage son écran`);
         break;
       }
       case 'ice': {
