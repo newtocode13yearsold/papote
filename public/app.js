@@ -285,6 +285,7 @@ $('forgotBtn').addEventListener('click', () => {
 document.querySelectorAll('[data-back-login]').forEach((b) => b.addEventListener('click', () => {
   history.replaceState(null, '', location.pathname);
   resetToken = null;
+  $('resetForm').email.readOnly = false;
   goToLogin($('loginForm').email.value || lastEmail());
 }));
 
@@ -314,6 +315,18 @@ function checkResetLink() {
   resetToken = m[1];
   show('authScreen');
   showAuthForm('reset');
+  const f = $('resetForm');
+  $('resetIntro').textContent = 'Vérification du lien…';
+  api.resetInfo(resetToken).then((r) => {
+    // L'email du compte est rempli tout seul (pas besoin de s'en souvenir)
+    f.email.value = r.email;
+    f.email.readOnly = true;
+    $('resetIntro').textContent = `Compte « ${r.username} » : choisis ton nouveau mot de passe. Retiens bien cet email, c'est avec lui que tu te connectes.`;
+    f.password.focus();
+  }).catch((err) => {
+    $('resetIntro').textContent = 'Choisis ton nouveau mot de passe.';
+    setMsg($('authMsg'), friendlyError(err));
+  });
   return true;
 }
 
@@ -333,6 +346,7 @@ $('resetForm').addEventListener('submit', async (e) => {
     history.replaceState(null, '', location.pathname);
     resetToken = null;
     rememberEmail(email);
+    f.email.readOnly = false;
     f.reset();
     toast('Mot de passe changé ✓');
     startSession();

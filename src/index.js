@@ -420,6 +420,16 @@ export class Papote extends DurableObject {
     return { ok: true };
   }
 
+  // Le lien est ouvert : à quel compte est-il ? (celui qui a le lien peut déjà changer le mot de passe,
+  // donc on peut lui dire l'email et le pseudo : pas besoin de s'en souvenir)
+  async resetInfo({ token }) {
+    if (typeof token !== 'string' || !/^[A-Za-z0-9]{32}$/.test(token)) return { error: 'bad-reset' };
+    const r = this.one('SELECT uid, exp FROM resets WHERE token_hash = ?', await sha256(token));
+    if (!r || r.exp < Date.now()) return { error: 'bad-reset' };
+    const u = this.one('SELECT email, username FROM users WHERE uid = ?', r.uid);
+    return u ? { email: u.email, username: u.username } : { error: 'bad-reset' };
+  }
+
   async resetPassword({ token, email, key }) {
     email = String(email || '').trim().toLowerCase();
     if (typeof token !== 'string' || !/^[A-Za-z0-9]{32}$/.test(token) || !KEY_RE.test(String(key))) return { error: 'bad-reset' };
@@ -2154,6 +2164,13 @@ async function route(request, env, url) {
     const r = await main.forgot({ email: body.email, ip, origin: url.origin });
     if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
     return json({ ok: true, askAdmin: r.askAdmin || null });
+  }
+  // Le lien pour changer de mot de passe : à quel compte est-il ?
+  if (path === '/api/reset-info' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await main.resetInfo({ token: body.token });
+    if (r.error) return json({ error: r.error }, 400);
+    return json(r);
   }
   // Nouveau mot de passe (avec le lien reçu par email)
   if (path === '/api/reset' && method === 'POST') {

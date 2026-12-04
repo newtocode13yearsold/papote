@@ -185,6 +185,10 @@ export const api = {
   async forgot(email) {
     return post('/api/forgot', { email });
   },
+  // Le lien pour changer de mot de passe -> { email, username } du compte
+  async resetInfo(token) {
+    return post('/api/reset-info', { token });
+  },
   async reset(token, email, password) {
     return post('/api/reset', { token, email, key: await passwordKey(email, password) });
   },
