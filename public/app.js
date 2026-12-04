@@ -4890,6 +4890,7 @@ document.addEventListener('keydown', (e) => {
 // Boutons de la barre du haut
 $('starsBtn').addEventListener('click', () => openStarred());
 $('keysBtn').addEventListener('click', openShortcuts);
+$('keysFromSettings').addEventListener('click', () => { $('settings').close(); openShortcuts(); });
 
 refreshSettingsUI();
 boot();

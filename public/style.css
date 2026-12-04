@@ -126,8 +126,15 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
   background: var(--panel); border-right: 1px solid var(--line);
   display: flex; flex-direction: column; overflow-y: auto;
 }
-.side-head { display: flex; align-items: center; justify-content: space-between; padding: 16px; border-bottom: 1px solid var(--line); }
-.side-head .me { display: flex; align-items: center; gap: 10px; }
+.side-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; padding: 16px 12px 16px 16px; border-bottom: 1px solid var(--line); }
+/* Pseudo long ou humeur : le texte se raccourcit (…) au lieu de pousser les boutons hors de l'écran */
+.side-head .me { display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; }
+.side-head .me > div { min-width: 0; }
+.side-head .me strong { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.side-head .head-actions { flex: none; }
+.side-head .head-actions .icon-btn { width: 36px; height: 36px; }
+/* Raccourcis clavier : dans Personnaliser (et touche ?), pour laisser la place au pseudo */
+.side-head .keys-btn { display: none; }
 .side-head .me small { display: block; color: var(--ok); font-size: 12px; }
 
 .avatar {
