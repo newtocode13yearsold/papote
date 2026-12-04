@@ -101,8 +101,8 @@ function friendlyError(err) {
     'too-many-members': '20 personnes maximum dans un groupe.',
     'too-many-pins': '10 conversations épinglées maximum.',
     'too-old': 'Ce message est trop ancien pour être affiché.',
-    'bad-reset': 'Ce lien ne marche plus (il est valable 1 heure). Redemande-en un.',
-    'bad-reset-email': 'Ce n’est pas l’email du compte qui a demandé le lien.',
+    'bad-reset': 'Ce lien ne marche plus (il a déjà servi, ou il est trop vieux). Redemande-en un.',
+    'bad-reset-email': 'Ce n’est pas l’email du compte de ce lien. Vérifie ton email.',
     'no-account': 'Aucun compte Papote avec cet email. Crée-en un avec « Créer un compte ».',
     'email-failed': 'L’email n’a pas pu partir. Réessaie plus tard.',
     'no-email': 'Papote ne peut pas encore envoyer d’emails. Demande à celui qui gère Papote.',
@@ -285,8 +285,6 @@ $('forgotBtn').addEventListener('click', () => {
 document.querySelectorAll('[data-back-login]').forEach((b) => b.addEventListener('click', () => {
   history.replaceState(null, '', location.pathname);
   resetToken = null;
-  resetCode = null;
-  $('resetForm').email.readOnly = false;
   goToLogin($('loginForm').email.value || lastEmail());
 }));
 
@@ -296,7 +294,11 @@ $('forgotForm').addEventListener('submit', async (e) => {
   btn.disabled = true;
   setMsg($('authMsg'), '');
   try {
-    await api.forgot(e.target.email.value.trim());
+    const r = await api.forgot(e.target.email.value.trim());
+    if (r.askAdmin?.length) {
+      setMsg($('authMsg'), `Demande à ${r.askAdmin.join(' ou ')} : il peut te créer un lien pour choisir un nouveau mot de passe. Donne-lui ton pseudo.`, true);
+      return;
+    }
     setMsg($('authMsg'), 'C’est parti ! Si un compte existe avec cet email, tu vas recevoir un email avec un lien dans quelques minutes. Regarde aussi dans les spams !', true);
   } catch (err) {
     setMsg($('authMsg'), friendlyError(err));
@@ -305,27 +307,8 @@ $('forgotForm').addEventListener('submit', async (e) => {
   }
 });
 
-let resetToken = null; // lien envoyé par Papote (#reset=...)
-let resetCode = null;  // lien envoyé par Firebase (?mode=resetPassword&oobCode=...)
+let resetToken = null; // le lien pour changer de mot de passe (#reset=...)
 function checkResetLink() {
-  const q = new URLSearchParams(location.search);
-  if (q.get('mode') === 'resetPassword' && q.get('oobCode')) {
-    resetCode = q.get('oobCode');
-    show('authScreen');
-    showAuthForm('reset');
-    const f = $('resetForm');
-    f.email.readOnly = true;
-    setMsg($('authMsg'), 'Vérification du lien…', true);
-    api.checkResetCode(resetCode).then((email) => {
-      f.email.value = email;
-      setMsg($('authMsg'), '');
-      f.password.focus();
-    }).catch((err) => {
-      resetCode = null;
-      setMsg($('authMsg'), friendlyError(err));
-    });
-    return true;
-  }
   const m = location.hash.match(/^#reset=([A-Za-z0-9]{32})$/);
   if (!m) return false;
   resetToken = m[1];
@@ -344,15 +327,11 @@ $('resetForm').addEventListener('submit', async (e) => {
   const btn = f.querySelector('button[type=submit]');
   btn.disabled = true;
   setMsg($('authMsg'), '');
-  if (!resetToken && !resetCode) { btn.disabled = false; return setMsg($('authMsg'), friendlyError({ code: 'bad-reset' })); }
   try {
     const email = f.email.value.trim();
-    if (resetCode) await api.resetFirebase(resetCode, email, f.password.value);
-    else await api.reset(resetToken, email, f.password.value);
+    await api.reset(resetToken, email, f.password.value);
     history.replaceState(null, '', location.pathname);
     resetToken = null;
-    resetCode = null;
-    f.email.readOnly = false;
     rememberEmail(email);
     f.reset();
     toast('Mot de passe changé ✓');
@@ -444,6 +423,7 @@ function onReady(s) {
   pins = s.pins || [];
   pushKey = s.pushKey || null;
   gifsEnabled = !!s.gifs;
+  $('adminBox').hidden = !s.admin;
   typingNow.clear();
   // L'onglet est caché : le serveur enverra les notifications push
   if (document.visibilityState !== 'visible') api.call('vis', { hidden: true }).catch(() => {});
@@ -582,6 +562,9 @@ function cleanup() {
   $('app').classList.remove('in-chat');
   $('chatInner').hidden = true;
   $('chatEmpty').hidden = false;
+  $('adminBox').hidden = true;
+  $('adminResetOut').hidden = true;
+  $('adminResetUser').value = '';
 }
 
 // ---------- Liste des amis et demandes ----------
@@ -3085,6 +3068,31 @@ document.querySelectorAll('[data-theme-toggle]').forEach((b) => b.addEventListen
 
 const settings = $('settings');
 $('settingsBtn').addEventListener('click', () => { refreshSettingsUI(); paintAvatarSettings(); settings.showModal(); });
+
+// Admin : créer un lien "nouveau mot de passe" pour un ami qui a oublié le sien
+async function adminCreateResetLink() {
+  const name = $('adminResetUser').value.trim().replace(/^@/, '');
+  if (!name) return $('adminResetUser').focus();
+  const btn = $('adminResetBtn');
+  btn.disabled = true;
+  try {
+    const r = await api.call('adminResetLink', { username: name });
+    $('adminResetLink').value = `${location.origin}/#reset=${r.token}`;
+    $('adminResetOut').hidden = false;
+    $('adminResetNote').textContent = `Lien pour ${r.username} : envoie-le-lui. Il marche une seule fois, pendant 24 heures.`;
+    $('adminResetLink').select();
+  } catch (err) {
+    toast(err.code === 'not-found' ? `Personne ne s’appelle « ${name} ».` : friendlyError(err));
+  } finally {
+    btn.disabled = false;
+  }
+}
+$('adminResetBtn').addEventListener('click', adminCreateResetLink);
+$('adminResetUser').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); adminCreateResetLink(); } });
+$('adminResetCopy').addEventListener('click', async () => {
+  try { await navigator.clipboard.writeText($('adminResetLink').value); toast('Lien copié ✓'); }
+  catch { $('adminResetLink').select(); toast('Sélectionne le lien et copie-le (Ctrl+C).'); }
+});
 settings.querySelectorAll('[data-close-settings]').forEach((b) => b.addEventListener('click', () => settings.close()));
 // Toucher en dehors du panneau le ferme
 settings.addEventListener('click', (e) => { if (e.target === settings) settings.close(); });

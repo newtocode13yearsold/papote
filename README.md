@@ -73,12 +73,12 @@ Le site sera sur `https://papote.<ton-compte>.workers.dev`.
 
 - **GIF** : crée une clé gratuite sur https://developers.giphy.com, puis
   `npx wrangler secret put GIPHY_KEY`. Sans clé, l'onglet GIF est simplement caché.
-- **Mot de passe oublié** (envoi d'un lien par email) : par défaut, c'est **Firebase** qui envoie l'email
-  (gratuit, le projet de l'ancienne version). Une seule chose à régler, une fois : dans la console Firebase,
-  *Authentication → Modèles (Templates) → Réinitialisation du mot de passe → crayon → Personnaliser l'URL d'action*,
-  mets `https://papote.<ton-compte>.workers.dev/`. Le lien de l'email ramène alors sur Papote pour choisir
-  le nouveau mot de passe.
-  Avec ton propre nom de domaine sur Cloudflare, tu peux plutôt envoyer l'email avec Cloudflare :
+- **Mot de passe oublié** : l'admin de Papote crée le lien. Mets ton email dans un secret :
+  `npx wrangler secret put ADMIN_EMAILS` (plusieurs admins : séparés par des virgules).
+  Ton compte voit alors *Personnaliser → Mot de passe d'un ami* : tu écris le pseudo de l'ami,
+  tu copies le lien et tu le lui envoies (il marche une fois, pendant 24 heures).
+  Quand quelqu'un clique sur « Mot de passe oublié ? », Papote lui dit de te le demander.
+  Avec ton propre nom de domaine sur Cloudflare, le lien peut plutôt partir tout seul par email :
   `npx wrangler email sending enable mondomaine.fr`, puis mets l'adresse d'envoi dans `wrangler.jsonc`
   (`"MAIL_FROM": "papote@mondomaine.fr"`) et redéploie.
   Pour tester sur son ordi : mets `MAIL_FROM="papote@example.com"` dans un fichier `.dev.vars` ;

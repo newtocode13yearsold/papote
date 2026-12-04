@@ -71,11 +71,11 @@
 
       <!-- Mot de passe oublié : on envoie un lien par email -->
       <form id="forgotForm" class="form" hidden>
-        <p class="form-intro">Donne l'email de ton compte : tu vas recevoir un lien pour choisir un nouveau mot de passe.</p>
+        <p class="form-intro">Donne l'email de ton compte : on va t'aider à choisir un nouveau mot de passe.</p>
         <label>Email
           <input type="email" name="email" required autocomplete="email" placeholder="toi@exemple.fr">
         </label>
-        <button class="btn primary" type="submit">Recevoir le lien</button>
+        <button class="btn primary" type="submit">Continuer</button>
         <button class="link" type="button" data-back-login>Retour à la connexion</button>
       </form>
 
@@ -342,6 +342,20 @@
       </div>
       <div class="status-chips" id="statusChips"></div>
       <p class="settings-note">Tes amis la voient sous ton pseudo.</p>
+
+      <!-- Seulement pour l'admin de Papote -->
+      <div id="adminBox" hidden>
+        <h3>Mot de passe d’un ami</h3>
+        <div class="inline-row">
+          <input type="text" id="adminResetUser" maxlength="40" placeholder="Pseudo de l’ami" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Pseudo de l’ami qui a oublié son mot de passe">
+          <button class="btn primary small" type="button" id="adminResetBtn">Créer le lien</button>
+        </div>
+        <div class="inline-row" id="adminResetOut" hidden>
+          <input type="text" id="adminResetLink" readonly aria-label="Lien pour changer le mot de passe">
+          <button class="btn ghost small" type="button" id="adminResetCopy">Copier</button>
+        </div>
+        <p class="settings-note" id="adminResetNote">Un ami a oublié son mot de passe ? Crée-lui un lien et envoie-le-lui. Il l’ouvre, écrit l’email de son compte et choisit un nouveau mot de passe. Le lien marche une seule fois, pendant 24 heures.</p>
+      </div>
 
       <h3>Mode</h3>
       <div class="segmented" id="themeChoice">
