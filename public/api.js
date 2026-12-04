@@ -188,6 +188,24 @@ export const api = {
   async reset(token, email, password) {
     return post('/api/reset', { token, email, key: await passwordKey(email, password) });
   },
+  // Le lien envoyé par Firebase (?mode=resetPassword&oobCode=...) : à quel email est-il ?
+  // (Firebase vérifie seulement le code, sans le consommer)
+  async checkResetCode(oobCode) {
+    let r;
+    try {
+      r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:resetPassword?key=${FIREBASE_KEY}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ oobCode }),
+      });
+    } catch { throw new ApiError('network'); }
+    const d = await r.json().catch(() => ({}));
+    if (!r.ok || !d.email) throw new ApiError('bad-reset');
+    return d.email;
+  },
+  async resetFirebase(oobCode, email, password) {
+    return post('/api/reset-fb', { oobCode, email, key: await passwordKey(email, password) });
+  },
   // Photo de profil (déjà réduite) -> { avatar }
   async uploadAvatar(blob) {
     let r;

@@ -103,6 +103,7 @@ function friendlyError(err) {
     'too-old': 'Ce message est trop ancien pour être affiché.',
     'bad-reset': 'Ce lien ne marche plus (il est valable 1 heure). Redemande-en un.',
     'bad-reset-email': 'Ce n’est pas l’email du compte qui a demandé le lien.',
+    'no-account': 'Aucun compte Papote avec cet email. Crée-en un avec « Créer un compte ».',
     'email-failed': 'L’email n’a pas pu partir. Réessaie plus tard.',
     'no-email': 'Papote ne peut pas encore envoyer d’emails. Demande à celui qui gère Papote.',
     blocked: 'Impossible : l’un de vous deux a bloqué l’autre.',
@@ -158,7 +159,46 @@ document.querySelectorAll('.tab').forEach((tab) => {
 // (sinon on tombe sur "Créer un compte" et on croit que la connexion ne marche pas)
 function rememberAccount() { try { localStorage.setItem('papote_has_account', '1'); } catch {} }
 function hadAccount() { try { return localStorage.getItem('papote_has_account') === '1'; } catch { return false; } }
-if (hadAccount()) selectTab('login');
+// Le dernier email utilisé ici : déjà rempli quand on revient se connecter
+function rememberEmail(email) { try { if (email) localStorage.setItem('papote_last_email', email.trim()); } catch {} }
+function lastEmail() { try { return localStorage.getItem('papote_last_email') || ''; } catch { return ''; } }
+if (hadAccount()) { selectTab('login'); $('loginForm').email.value = lastEmail(); }
+
+// Le petit œil : voir ce qu'on tape dans un mot de passe
+const EYE_SVG = '<svg class="eye-on" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>'
+  + '<svg class="eye-off" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 3l18 18"/><path d="M10.6 5.1A10.6 10.6 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.1M6.6 6.6C3.8 8.4 2 12 2 12s3.6 7 10 7a9.8 9.8 0 0 0 5.4-1.6"/><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>';
+function setPasswordVisible(input, visible) {
+  input.type = visible ? 'text' : 'password';
+  const b = input.parentElement.querySelector('.pw-eye');
+  b.setAttribute('aria-pressed', String(visible));
+  b.title = b.ariaLabel = visible ? 'Cacher le mot de passe' : 'Voir le mot de passe';
+}
+document.querySelectorAll('input[type=password]').forEach((input) => {
+  // Pas de majuscule ni de correction automatique quand le mot de passe est visible (téléphone)
+  input.setAttribute('autocapitalize', 'off');
+  input.setAttribute('autocorrect', 'off');
+  input.spellcheck = false;
+  const wrap = document.createElement('span');
+  wrap.className = 'pw-field';
+  input.replaceWith(wrap);
+  const b = document.createElement('button');
+  b.type = 'button';
+  b.className = 'pw-eye';
+  b.innerHTML = EYE_SVG;
+  wrap.append(input, b);
+  setPasswordVisible(input, false);
+  b.addEventListener('mousedown', (e) => e.preventDefault()); // le curseur reste dans le champ
+  b.addEventListener('click', (e) => {
+    e.preventDefault();
+    setPasswordVisible(input, input.type === 'password');
+    input.focus();
+  });
+});
+// En envoyant le formulaire, on recache (pour que le navigateur propose d'enregistrer le mot de passe)
+function hidePasswords(root = document) {
+  root.querySelectorAll('.pw-field input').forEach((i) => setPasswordVisible(i, false));
+}
+document.addEventListener('submit', (e) => hidePasswords(e.target), true);
 
 // Passer à "Se connecter" en gardant l'email déjà tapé
 function goToLogin(email, message) {
@@ -191,6 +231,8 @@ $('signupForm').addEventListener('submit', async (e) => {
   setMsg($('authMsg'), '');
   try {
     await api.signup(email, username, password);
+    rememberEmail(email);
+    f.password.value = '';
     startSession();
   } catch (err) {
     if (err.code === 'email-taken') goToLogin(email, 'Cet email a déjà un compte : connecte-toi ici avec ton mot de passe.');
@@ -205,10 +247,16 @@ $('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const f = e.target;
   const btn = f.querySelector('button[type=submit]');
+  const email = f.email.value.trim();
+  // Beaucoup tapent leur pseudo : il faut l'email du compte
+  if (!email.includes('@')) {
+    setMsg($('authMsg'), email ? 'Il faut l’email de ton compte (pas ton pseudo). Ex. : toi@exemple.fr' : 'Écris l’email de ton compte.');
+    return f.email.focus();
+  }
+  if (!f.password.value) { setMsg($('authMsg'), 'Écris ton mot de passe.'); return f.password.focus(); }
   btn.disabled = true;
   setMsg($('authMsg'), '');
   try {
-    const email = f.email.value.trim();
     try {
       await api.login(email, f.password.value);
     } catch (err) {
@@ -217,6 +265,8 @@ $('loginForm').addEventListener('submit', async (e) => {
       const r = await api.migrate(email, f.password.value);
       toast(`Bon retour ${r.username} ! Ton compte de l’ancienne version marche ici aussi ✓`);
     }
+    rememberEmail(email);
+    f.password.value = '';
     startSession();
   } catch (err) {
     setMsg($('authMsg'), friendlyError(err));
@@ -229,12 +279,15 @@ $('loginForm').addEventListener('submit', async (e) => {
 // 1. On demande un lien par email  2. Le lien ouvre Papote avec #reset=... pour choisir le nouveau
 $('forgotBtn').addEventListener('click', () => {
   showAuthForm('forgot');
-  $('forgotForm').email.value = $('loginForm').email.value;
+  $('forgotForm').email.value = $('loginForm').email.value || lastEmail();
   $('forgotForm').email.focus();
 });
 document.querySelectorAll('[data-back-login]').forEach((b) => b.addEventListener('click', () => {
   history.replaceState(null, '', location.pathname);
-  showAuthForm('login');
+  resetToken = null;
+  resetCode = null;
+  $('resetForm').email.readOnly = false;
+  goToLogin($('loginForm').email.value || lastEmail());
 }));
 
 $('forgotForm').addEventListener('submit', async (e) => {
@@ -244,7 +297,7 @@ $('forgotForm').addEventListener('submit', async (e) => {
   setMsg($('authMsg'), '');
   try {
     await api.forgot(e.target.email.value.trim());
-    setMsg($('authMsg'), 'C’est parti ! Si un compte existe avec cet email, tu vas recevoir un lien (regarde aussi dans les spams).', true);
+    setMsg($('authMsg'), 'C’est parti ! Si un compte existe avec cet email, tu vas recevoir un email avec un lien dans quelques minutes. Regarde aussi dans les spams !', true);
   } catch (err) {
     setMsg($('authMsg'), friendlyError(err));
   } finally {
@@ -252,8 +305,27 @@ $('forgotForm').addEventListener('submit', async (e) => {
   }
 });
 
-let resetToken = null;
+let resetToken = null; // lien envoyé par Papote (#reset=...)
+let resetCode = null;  // lien envoyé par Firebase (?mode=resetPassword&oobCode=...)
 function checkResetLink() {
+  const q = new URLSearchParams(location.search);
+  if (q.get('mode') === 'resetPassword' && q.get('oobCode')) {
+    resetCode = q.get('oobCode');
+    show('authScreen');
+    showAuthForm('reset');
+    const f = $('resetForm');
+    f.email.readOnly = true;
+    setMsg($('authMsg'), 'Vérification du lien…', true);
+    api.checkResetCode(resetCode).then((email) => {
+      f.email.value = email;
+      setMsg($('authMsg'), '');
+      f.password.focus();
+    }).catch((err) => {
+      resetCode = null;
+      setMsg($('authMsg'), friendlyError(err));
+    });
+    return true;
+  }
   const m = location.hash.match(/^#reset=([A-Za-z0-9]{32})$/);
   if (!m) return false;
   resetToken = m[1];
@@ -272,10 +344,16 @@ $('resetForm').addEventListener('submit', async (e) => {
   const btn = f.querySelector('button[type=submit]');
   btn.disabled = true;
   setMsg($('authMsg'), '');
+  if (!resetToken && !resetCode) { btn.disabled = false; return setMsg($('authMsg'), friendlyError({ code: 'bad-reset' })); }
   try {
-    await api.reset(resetToken, f.email.value.trim(), f.password.value);
+    const email = f.email.value.trim();
+    if (resetCode) await api.resetFirebase(resetCode, email, f.password.value);
+    else await api.reset(resetToken, email, f.password.value);
     history.replaceState(null, '', location.pathname);
     resetToken = null;
+    resetCode = null;
+    f.email.readOnly = false;
+    rememberEmail(email);
     f.reset();
     toast('Mot de passe changé ✓');
     startSession();
@@ -291,6 +369,7 @@ document.querySelectorAll('[data-logout]').forEach((b) => b.addEventListener('cl
   await api.logout();
   cleanup();
   show('authScreen');
+  goToLogin(lastEmail());
 }));
 
 // ---------- Session ----------
@@ -337,7 +416,7 @@ function onServer(ev) {
     case 'loggedOut':
       cleanup();
       show('authScreen');
-      setMsg($('authMsg'), 'Tu as été déconnecté. Reconnecte-toi.');
+      goToLogin(lastEmail(), 'Tu as été déconnecté. Reconnecte-toi.');
       break;
   }
 }

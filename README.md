@@ -73,10 +73,14 @@ Le site sera sur `https://papote.<ton-compte>.workers.dev`.
 
 - **GIF** : crée une clé gratuite sur https://developers.giphy.com, puis
   `npx wrangler secret put GIPHY_KEY`. Sans clé, l'onglet GIF est simplement caché.
-- **Mot de passe oublié** (envoi d'un lien par email) : il faut un nom de domaine ajouté à Cloudflare,
-  avec l'envoi d'emails activé : `npx wrangler email sending enable mondomaine.fr`.
-  Puis mets l'adresse d'envoi dans `wrangler.jsonc` (`"MAIL_FROM": "papote@mondomaine.fr"`) et redéploie.
-  Sans ça, le formulaire dit que la fonction n'est pas disponible.
+- **Mot de passe oublié** (envoi d'un lien par email) : par défaut, c'est **Firebase** qui envoie l'email
+  (gratuit, le projet de l'ancienne version). Une seule chose à régler, une fois : dans la console Firebase,
+  *Authentication → Modèles (Templates) → Réinitialisation du mot de passe → crayon → Personnaliser l'URL d'action*,
+  mets `https://papote.<ton-compte>.workers.dev/`. Le lien de l'email ramène alors sur Papote pour choisir
+  le nouveau mot de passe.
+  Avec ton propre nom de domaine sur Cloudflare, tu peux plutôt envoyer l'email avec Cloudflare :
+  `npx wrangler email sending enable mondomaine.fr`, puis mets l'adresse d'envoi dans `wrangler.jsonc`
+  (`"MAIL_FROM": "papote@mondomaine.fr"`) et redéploie.
   Pour tester sur son ordi : mets `MAIL_FROM="papote@example.com"` dans un fichier `.dev.vars` ;
   l'email n'est pas vraiment envoyé, son contenu s'affiche dans le terminal.
 - **Notifications quand Papote est fermé** : rien à faire, la clé est créée toute seule au premier lancement.

@@ -978,3 +978,17 @@ dialog input[type="datetime-local"] { width: 100%; }
 .kbds { white-space: nowrap; color: var(--muted); }
 kbd { display: inline-block; font: 600 12px/1 ui-monospace, Consolas, monospace; color: var(--text); background: var(--panel-2); border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 6px; padding: 4px 7px; }
 @media (hover: none) { .keys-btn { display: none; } }
+
+/* Mot de passe : le petit œil pour voir ce qu'on tape */
+.pw-field { position: relative; display: block; }
+.pw-field input { padding-right: 50px; }
+.pw-eye {
+  position: absolute; right: 4px; top: 50%; transform: translateY(-50%);
+  width: 42px; height: 42px; border: 0; border-radius: 10px; background: none;
+  color: var(--muted); display: grid; place-items: center; cursor: pointer;
+}
+.pw-eye:hover, .pw-eye:focus-visible { color: var(--accent-text); }
+.pw-eye svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.pw-eye .eye-off, .pw-eye[aria-pressed=true] .eye-on { display: none; }
+.pw-eye[aria-pressed=true] .eye-off { display: block; }
+input[readonly] { opacity: .75; }

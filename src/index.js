@@ -372,13 +372,30 @@ export class Papote extends DurableObject {
   }
 
   // ---------- Mot de passe oublié ----------
+  // Deux façons d'envoyer le lien :
+  // - Cloudflare Email Sending (si MAIL_FROM est rempli : il faut un nom de domaine)
+  // - sinon Firebase (gratuit, le projet de l'ancienne version) : Firebase envoie l'email, et le lien
+  //   revient sur Papote avec ?mode=resetPassword&oobCode=... (voir resetFirebase)
   async forgot({ email, ip, origin }) {
-    if (!this.env.EMAIL || !this.env.MAIL_FROM) return { error: 'no-email' };
+    const viaCloudflare = !!(this.env.EMAIL && this.env.MAIL_FROM);
+    if (!viaCloudflare && !this.env.FIREBASE_API_KEY) return { error: 'no-email' };
     email = String(email || '').trim().toLowerCase();
     if (!EMAIL_RE.test(email)) return { error: 'invalid-email' };
     if (!this.hit(`forgot-ip:${ip}`, 10, HOUR) || !this.hit(`forgot:${email}`, 3, HOUR)) return { error: 'too-many' };
     const u = this.one('SELECT uid, username FROM users WHERE email = ?', email);
     if (!u) return { ok: true }; // on ne dit pas si le compte existe
+    if (!viaCloudflare) {
+      // Firebase n'envoie le lien qu'à un compte qu'il connaît : on le crée au besoin
+      // (avec un mot de passe au hasard que personne ne connaît)
+      const s = await this.firebase('signUp', { email, password: randomId(32) }, origin);
+      if (!s.ok && !s.error.startsWith('EMAIL_EXISTS')) console.error('firebase signUp', s.error);
+      const r = await this.firebase('sendOobCode', { requestType: 'PASSWORD_RESET', email }, origin, { 'X-Firebase-Locale': 'fr' });
+      if (!r.ok) {
+        console.error('firebase sendOobCode', r.error);
+        return { error: r.error.startsWith('TOO_MANY') || r.error.startsWith('RESET_PASSWORD_EXCEED') ? 'too-many' : 'email-failed' };
+      }
+      return { ok: true };
+    }
     const token = randomId(32);
     const hash = await sha256(token);
     this.sql.exec('DELETE FROM resets WHERE uid = ? OR exp < ?', u.uid, Date.now());
@@ -411,13 +428,57 @@ export class Papote extends DurableObject {
     if (!r || r.exp < Date.now()) return { error: 'bad-reset' };
     const u = this.one('SELECT uid, username, email FROM users WHERE uid = ?', r.uid);
     if (!u || u.email !== email) return { error: 'bad-reset-email' };
+    return this.setPassword(u, salt, pw);
+  }
+
+  // Le lien envoyé par Firebase : ?mode=resetPassword&oobCode=...
+  // Le code prouve que la personne a reçu l'email. Le serveur le "consomme" lui-même chez Firebase
+  // (il ne servira plus), et Firebase nous dit à quel email il appartient.
+  async resetFirebase({ oobCode, email, key, ip, origin }) {
+    email = String(email || '').trim().toLowerCase();
+    if (!this.env.FIREBASE_API_KEY || typeof oobCode !== 'string' || !/^[A-Za-z0-9_-]{10,300}$/.test(oobCode)
+      || !EMAIL_RE.test(email) || !KEY_RE.test(String(key))) return { error: 'bad-reset' };
+    if (!this.hit(`reset-ip:${ip}`, 20, HOUR)) return { error: 'too-many' };
+    if (!this.one('SELECT 1 AS x FROM users WHERE email = ?', email)) return { error: 'no-account' };
+    const salt = randomId(16);
+    const pw = await pwHash(salt, key);
+    const r = await this.firebase('resetPassword', { oobCode, newPassword: randomId(32) }, origin);
+    if (!r.ok) {
+      console.error('firebase resetPassword', r.error);
+      return { error: 'bad-reset' };
+    }
+    if ((r.data.requestType && r.data.requestType !== 'PASSWORD_RESET') || String(r.data.email || '').toLowerCase() !== email) {
+      return { error: 'bad-reset-email' };
+    }
+    const u = this.one('SELECT uid, username, email FROM users WHERE email = ?', email);
+    if (!u) return { error: 'no-account' };
+    return this.setPassword(u, salt, pw);
+  }
+
+  // Nouveau mot de passe : déconnecté partout (au cas où quelqu'un d'autre utilisait le compte)
+  async setPassword(u, salt, pw) {
     this.sql.exec('UPDATE users SET pw_salt = ?, pw_hash = ? WHERE uid = ?', salt, pw, u.uid);
     this.sql.exec('DELETE FROM resets WHERE uid = ?', u.uid);
-    // Déconnecté partout (au cas où quelqu'un d'autre utilisait le compte)
     this.sql.exec('DELETE FROM sessions WHERE uid = ?', u.uid);
     this.sql.exec('DELETE FROM push_subs WHERE uid = ?', u.uid);
+    this.sql.exec('DELETE FROM limits WHERE key = ?', `login:${u.email}`);
     for (const ws of this.ctx.getWebSockets(u.uid)) { try { ws.close(4001, 'logged-out'); } catch {} }
     return { uid: u.uid, username: u.username, ...(await this.newSession(u.uid)) };
+  }
+
+  // Appelle Firebase Auth (l'API publique, avec la clé publique) -> { ok, data } ou { ok: false, error }
+  async firebase(method, body, origin, headers = {}) {
+    try {
+      const r = await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:${method}?key=${encodeURIComponent(this.env.FIREBASE_API_KEY)}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Referer: `${origin}/`, ...headers },
+        body: JSON.stringify(body),
+      });
+      const data = await r.json().catch(() => ({}));
+      return r.ok ? { ok: true, data } : { ok: false, error: String(data.error?.message || `HTTP ${r.status}`) };
+    } catch (err) {
+      return { ok: false, error: String(err?.message || err) };
+    }
   }
 
   // ---------- Photo de profil ----------
@@ -2127,6 +2188,13 @@ async function route(request, env, url) {
     const body = await readJson(request);
     const r = await main.resetPassword({ token: body.token, email: body.email, key: body.key });
     if (r.error) return json({ error: r.error }, 400);
+    return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
+  }
+  // Nouveau mot de passe (avec le lien envoyé par Firebase)
+  if (path === '/api/reset-fb' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await main.resetFirebase({ oobCode: body.oobCode, email: body.email, key: body.key, ip, origin: url.origin });
+    if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
     return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
   }
 
