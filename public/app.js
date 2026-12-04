@@ -438,6 +438,8 @@ function onReady(s) {
   pushKey = s.pushKey || null;
   gifsEnabled = !!s.gifs;
   $('adminBox').hidden = !s.admin;
+  $('myAccount').textContent = s.email ? `Tu es connecté avec : ${s.email}${s.admin ? ' (admin)' : ''}` : '';
+  if (s.email) rememberEmail(s.email);
   typingNow.clear();
   // L'onglet est caché : le serveur enverra les notifications push
   if (document.visibilityState !== 'visible') api.call('vis', { hidden: true }).catch(() => {});

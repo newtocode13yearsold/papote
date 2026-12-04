@@ -1137,7 +1137,7 @@ export class Papote extends DurableObject {
   }
 
   stateFor(uid) {
-    const u = this.one('SELECT uid, username, prefs, avatar, pins, status FROM users WHERE uid = ?', uid);
+    const u = this.one('SELECT uid, username, email, prefs, avatar, pins, status FROM users WHERE uid = ?', uid);
     let prefs = null;
     try { prefs = u.prefs ? JSON.parse(u.prefs) : null; } catch {}
     const status = {};
@@ -1160,6 +1160,7 @@ export class Papote extends DurableObject {
       pushKey: this.vapid?.pub || null,
       gifs: !!this.env.GIPHY_KEY,
       admin: this.isAdmin(uid),
+      email: u.email, // mon email (à moi seul) : pour savoir avec quoi je me connecte
     };
   }
 
