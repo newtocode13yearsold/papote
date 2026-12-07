@@ -537,6 +537,7 @@ function onStatus({ uid, online, lastSeen }) {
 // Un message nouveau (ou modifié : réaction) dans une conversation
 function onMsg(chatId, m, update = false) {
   if (m && !update) stopTyping(chatId, m.from); // il a fini d'écrire : le message est là
+  if (m && !update && !m.deleted) noteCallMsg(chatId, m);
   if (!m || chatId !== openChatId) return;
   // Message supprimé : on arrête d'y répondre ou de le modifier
   if (m.deleted) {
@@ -2463,32 +2464,125 @@ $('avatarInput').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   e.target.value = '';
   if (!file) return;
+  let bmp;
+  try {
+    bmp = await createImageBitmap(file); // tourne la photo dans le bon sens tout seul
+  } catch (err) {
+    console.error(err);
+    toast('Impossible d’utiliser cette photo.');
+    return;
+  }
+  openAvatarCrop(bmp);
+});
+
+// Recadrer la photo de profil : on la déplace et on zoome, le rond montre ce que les autres verront
+function openAvatarCrop(bmp) {
+  const W = bmp.width, H = bmp.height, short = Math.min(W, H);
+  let zoom = 1, cx = W / 2, cy = H / 2; // zoom 1 = la photo remplit tout le carré
+  const stage = mk('div', 'crop-stage');
+  const canvas = mk('canvas');
+  const ring = mk('div', 'crop-ring');
+  stage.append(canvas, ring);
+  const slider = mk('input', 'crop-zoom');
+  Object.assign(slider, { type: 'range', min: '1', max: '5', step: '0.01', value: '1' });
+  slider.setAttribute('aria-label', 'Zoom');
+  const zoomRow = mk('div', 'crop-zoom-row');
+  zoomRow.append(mk('span', '', '−'), slider, mk('span', '', '+'));
+  const note = mk('p', 'settings-note', 'Fais glisser la photo pour la placer dans le rond. Zoome avec la barre, la molette ou deux doigts.');
+
+  const side = () => short / zoom; // taille du carré gardé, en pixels de la photo
+  const clamp = () => {
+    const h = side() / 2;
+    cx = Math.min(W - h, Math.max(h, cx));
+    cy = Math.min(H - h, Math.max(h, cy));
+  };
+  const draw = () => {
+    const px = stage.clientWidth || 280;
+    const dpr = window.devicePixelRatio || 1;
+    if (canvas.width !== Math.round(px * dpr)) canvas.width = canvas.height = Math.round(px * dpr);
+    const ctx = canvas.getContext('2d');
+    const s = side();
+    ctx.drawImage(bmp, cx - s / 2, cy - s / 2, s, s, 0, 0, canvas.width, canvas.height);
+  };
+  const setZoom = (z) => {
+    zoom = Math.min(5, Math.max(1, z));
+    slider.value = String(zoom);
+    clamp(); draw();
+  };
+  slider.addEventListener('input', () => setZoom(+slider.value));
+  stage.addEventListener('wheel', (ev) => { ev.preventDefault(); setZoom(zoom * Math.exp(-ev.deltaY * 0.0015)); }, { passive: false });
+
+  // Glisser avec un doigt / la souris, pincer avec deux doigts
+  const pts = new Map();
+  let pinch = null;
+  const gap = () => { const [a, b] = [...pts.values()]; return Math.hypot(a.x - b.x, a.y - b.y); };
+  stage.addEventListener('pointerdown', (ev) => {
+    stage.setPointerCapture(ev.pointerId);
+    pts.set(ev.pointerId, { x: ev.clientX, y: ev.clientY });
+    if (pts.size === 2) pinch = { d: gap(), z: zoom };
+  });
+  stage.addEventListener('pointermove', (ev) => {
+    const p = pts.get(ev.pointerId);
+    if (!p) return;
+    const dx = ev.clientX - p.x, dy = ev.clientY - p.y;
+    p.x = ev.clientX; p.y = ev.clientY;
+    if (pts.size === 2 && pinch) { setZoom(pinch.z * gap() / pinch.d); return; }
+    if (pts.size !== 1) return;
+    const k = side() / (stage.clientWidth || 280); // pixels de la photo par pixel à l'écran
+    cx -= dx * k; cy -= dy * k;
+    clamp(); draw();
+  });
+  const up = (ev) => { pts.delete(ev.pointerId); if (pts.size < 2) pinch = null; };
+  stage.addEventListener('pointerup', up);
+  stage.addEventListener('pointercancel', up);
+
+  let used = false;
+  const finish = () => { if (!used) { used = true; bmp.close?.(); } };
+  groupDialog.addEventListener('close', finish, { once: true });
+
+  const cancel = mk('button', 'btn ghost', 'Annuler');
+  cancel.type = 'button';
+  cancel.onclick = () => groupDialog.close();
+  const ok = mk('button', 'btn primary', 'Valider');
+  ok.type = 'button';
+  ok.onclick = async () => {
+    ok.disabled = cancel.disabled = true;
+    ok.textContent = 'Envoi…';
+    const out = document.createElement('canvas');
+    out.width = out.height = 320;
+    const ctx = out.getContext('2d');
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, 320, 320);
+    const s = side();
+    ctx.drawImage(bmp, cx - s / 2, cy - s / 2, s, s, 0, 0, 320, 320);
+    const done = await uploadAvatarCanvas(out);
+    if (done) groupDialog.close();
+    else { ok.disabled = cancel.disabled = false; ok.textContent = 'Valider'; }
+  };
+
+  openGroupDialog('Placer ta photo', [stage, zoomRow, note], [cancel, ok]);
+  requestAnimationFrame(draw);
+}
+
+async function uploadAvatarCanvas(canvas) {
   const btn = $('avatarPick');
   btn.disabled = true;
   try {
-    // Carré de 320 px au centre de la photo
-    const bmp = await createImageBitmap(file);
-    const side = Math.min(bmp.width, bmp.height);
-    const canvas = document.createElement('canvas');
-    canvas.width = canvas.height = 320;
-    const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, 320, 320);
-    ctx.drawImage(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side, 0, 0, 320, 320);
-    bmp.close?.();
     const blob = await canvasBlob(canvas, 0.86);
     const r = await api.uploadAvatar(blob);
     me.avatar = r.avatar;
     paintAvatar($('meAvatar'), me.username, me.uid);
     paintAvatarSettings();
     toast('Photo de profil changée ✓');
+    return true;
   } catch (err) {
     console.error(err);
     toast(err.code === 'too-big' ? 'Photo trop lourde.' : 'Impossible d’utiliser cette photo.');
+    return false;
   } finally {
     btn.disabled = false;
   }
-});
+}
 $('avatarRemove').addEventListener('click', async () => {
   try {
     await api.call('removeAvatar');
@@ -3794,7 +3888,38 @@ async function saveStatus(text) {
 }
 
 // ---------- Appels audio et vidéo (WebRTC, de navigateur à navigateur) ----------
-const ICE_SERVERS = [{ urls: ['stun:stun.l.google.com:19302', 'stun:stun.cloudflare.com:3478'] }];
+const ICE_SERVERS = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+// Le serveur donne aussi un relais (TURN) : sans lui, le son et l'image ne passent pas
+// quand les deux ne sont pas sur le même réseau (4G, box…). Gardé 6 h dans la page.
+let iceCache = null; // { at, servers }
+async function loadIceServers() {
+  if (iceCache && Date.now() - iceCache.at < 6 * 3600e3) return iceCache.servers;
+  try {
+    const ctrl = new AbortController();
+    const t = setTimeout(() => ctrl.abort(), 5000);
+    const r = await fetch('/api/turn', { credentials: 'same-origin', signal: ctrl.signal });
+    clearTimeout(t);
+    const d = await r.json();
+    if (!r.ok || !Array.isArray(d.iceServers) || !d.iceServers.length) throw new Error('turn');
+    iceCache = { at: Date.now(), servers: d.iceServers };
+    return d.iceServers;
+  } catch (err) {
+    console.warn('ice servers', err);
+    return ICE_SERVERS;
+  }
+}
+// Faire jouer le son et l'image de l'autre. Si le navigateur refuse (pas de clic récent),
+// on demande de toucher l'écran une fois.
+function playRemote(el) {
+  const p = el.play?.();
+  if (!p?.catch) return;
+  p.catch((err) => {
+    if (err?.name !== 'NotAllowedError' || !call) return;
+    toast('Touche l’écran pour entendre ton ami 🔊');
+    const go = () => { removeEventListener('pointerdown', go, true); el.play?.().catch(() => {}); };
+    addEventListener('pointerdown', go, true);
+  });
+}
 const RING_EVERY = 4000;
 const RING_FOR = 45000;
 let call = null; // { id, chatId, peer, video, role, state, pc, local, pendingIce, timers… }
@@ -3810,14 +3935,21 @@ function callSignal(kind, data = null, c = call) {
 function paintCall() {
   if (!call) {
     callScreen.hidden = true;
-    callScreen.classList.remove('sharing');
+    callScreen.classList.remove('sharing', 'mini');
     $('sharePill').hidden = true;
     document.body.classList.remove('in-call');
     return;
   }
   const name = userName(call.peer);
   callScreen.hidden = false;
-  document.body.classList.add('in-call');
+  // Réduit en vignette : on voit la conversation et on peut écrire, l'appel continue
+  if (call.state === 'incoming') call.mini = false;
+  callScreen.classList.toggle('mini', !!call.mini);
+  callScreen.title = call.mini ? 'Revenir à l’appel' : '';
+  document.body.classList.toggle('in-call', !call.mini);
+  $('callChat').hidden = call.state === 'incoming' || !!call.mini;
+  $('callChatBadge').hidden = !call.unread;
+  $('callChatBadge').textContent = call.unread > 9 ? '9+' : String(call.unread || '');
   callScreen.classList.toggle('video', call.video);
   callScreen.classList.toggle('incoming', call.state === 'incoming');
   callScreen.classList.toggle('active', call.state === 'active');
@@ -3894,8 +4026,8 @@ function mediaError(err) {
   return 'Impossible d’utiliser le micro ou la caméra.';
 }
 
-function makePeer() {
-  const pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+function makePeer(iceServers) {
+  const pc = new RTCPeerConnection({ iceServers: iceServers || ICE_SERVERS });
   const me2 = call;
   for (const tr of me2.local.getTracks()) pc.addTrack(tr, me2.local);
   pc.onicecandidate = (e) => { if (e.candidate && call === me2) callSignal('ice', e.candidate.toJSON(), me2).catch(() => {}); };
@@ -3909,8 +4041,9 @@ function makePeer() {
       return;
     }
     if (e.streams[0]) me2.mainStream = st.id;
-    if (me2.video) $('remoteVideo').srcObject = st;
-    else $('remoteAudio').srcObject = st;
+    const el = me2.video ? $('remoteVideo') : $('remoteAudio');
+    if (el.srcObject !== st) el.srcObject = st;
+    playRemote(el);
   };
   // Renégociation (ex. : partage d'écran ajouté en cours d'appel), une fois l'appel établi
   pc.onnegotiationneeded = () => {
@@ -3928,12 +4061,28 @@ function makePeer() {
         me2.clock = setInterval(paintCallState, 1000);
         clearTimeout(me2.lost);
         paintCall();
+        // L'image est maintenant visible : on relance la lecture (certains navigateurs l'avaient mise en pause)
+        playRemote(me2.video ? $('remoteVideo') : $('remoteAudio'));
       }
     } else if (s === 'disconnected') {
       if (me2.state === 'active') { me2.state = 'reconnecting'; paintCall(); }
       clearTimeout(me2.lost);
       me2.lost = setTimeout(() => { if (call === me2 && me2.state === 'reconnecting') hangUp('La connexion a été coupée.'); }, 15000);
     } else if (s === 'failed') {
+      // Une seconde chance : celui qui a appelé relance la recherche de chemin (via le relais si besoin)
+      if (!me2.restarted && me2.negotiated) {
+        me2.restarted = true;
+        if (me2.state === 'active') { me2.state = 'reconnecting'; paintCall(); }
+        if (me2.role === 'caller') {
+          if (pc.restartIce) pc.restartIce(); // déclenche onnegotiationneeded -> nouvelle offre
+          else sendOffer(me2, { iceRestart: true }).catch((err) => console.warn('restart', err));
+        }
+        clearTimeout(me2.lost);
+        me2.lost = setTimeout(() => {
+          if (call === me2 && me2.state !== 'active') hangUp('Connexion impossible : le réseau bloque peut-être les appels (essaie en Wi-Fi ou en 4G).');
+        }, 15000);
+        return;
+      }
       hangUp('Connexion impossible : le réseau bloque peut-être les appels (essaie en Wi-Fi ou en 4G).');
     }
   };
@@ -3944,11 +4093,11 @@ function makePeer() {
   me2.connectTimer = setTimeout(() => { if (call === me2 && me2.state === 'connecting') hangUp('Connexion impossible. Réessaie.'); }, 30000);
   return pc;
 }
-async function sendOffer(c) {
+async function sendOffer(c, opts) {
   const pc = c.pc;
   c.makingOffer = true;
   try {
-    await pc.setLocalDescription(await pc.createOffer());
+    await pc.setLocalDescription(await pc.createOffer(opts));
   } finally {
     c.makingOffer = false;
   }
@@ -3973,7 +4122,7 @@ async function startCall(video) {
   if (call) { toast('Tu es déjà en appel.'); return; }
   if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) { toast('Ce navigateur ne sait pas faire d’appels.'); return; }
   audio(); // le son de la tonalité (on a cliqué, c'est permis)
-  const me2 = { id: newId(), chatId: c.id, peer: otherUid(c), video, role: 'caller', state: 'calling', pendingIce: [] };
+  const me2 = { id: newId(), chatId: c.id, peer: otherUid(c), video, role: 'caller', state: 'calling', pendingIce: [], ice: loadIceServers() };
   call = me2;
   paintCall();
   try {
@@ -4020,7 +4169,9 @@ async function acceptCall() {
   }
   if (call !== me2) { me2.local.getTracks().forEach((t) => t.stop()); return; }
   showLocal();
-  makePeer();
+  const servers = await me2.ice;
+  if (call !== me2) return;
+  makePeer(servers);
   callSignal('accept', null, me2).catch((err) => endCall(friendlyError(err)));
 }
 $('callAccept').addEventListener('click', acceptCall);
@@ -4126,6 +4277,33 @@ function stopShare() {
   paintCall();
 }
 
+// ---------- Écrire pendant un appel ----------
+// L'appel se réduit en vignette au-dessus de la conversation ; un appui dessus le rouvre.
+function minimizeCall() {
+  if (!call || call.state === 'incoming') return;
+  call.mini = true;
+  call.unread = 0;
+  if (openChatId !== call.chatId) openChat(call.chatId);
+  paintCall();
+  if (matchMedia('(min-width: 761px)').matches) $('sendForm').text.focus();
+}
+function expandCall() {
+  if (!call?.mini) return;
+  call.mini = false;
+  paintCall();
+}
+$('callChat').addEventListener('click', minimizeCall);
+callScreen.addEventListener('click', (e) => {
+  if (!call?.mini || e.target.closest('button')) return;
+  expandCall();
+});
+// Un message de l'ami arrive pendant l'appel en plein écran : petit compteur sur le bouton
+function noteCallMsg(chatId, m) {
+  if (!call || call.mini || chatId !== call.chatId || m.from === me?.uid) return;
+  call.unread = (call.unread || 0) + 1;
+  paintCall();
+}
+
 $('callShare').addEventListener('click', () => (call?.sharing ? stopShare() : startShare()));
 $('sharePillStop').addEventListener('click', stopShare);
 // Double-clic sur l'écran partagé : plein écran
@@ -4146,7 +4324,7 @@ async function onCallSignal(ev) {
         if (call) { api.call('call', { chatId, kind: 'busy', callId }).catch(() => {}); return; }
         const c = chats.find((x) => x.id === chatId);
         if (!c || from === me.uid) return;
-        call = { id: callId, chatId, peer: from, video: !!data?.video, role: 'callee', state: 'incoming', pendingIce: [] };
+        call = { id: callId, chatId, peer: from, video: !!data?.video, role: 'callee', state: 'incoming', pendingIce: [], ice: loadIceServers() };
         paintCall();
         startTone('ring');
         const me2 = call;
@@ -4164,7 +4342,9 @@ async function onCallSignal(ev) {
         clearTimeout(mine.giveUp);
         mine.state = 'connecting';
         paintCall();
-        makePeer();
+        const servers = await mine.ice;
+        if (call !== mine) return;
+        makePeer(servers);
         await sendOffer(mine);
         break;
       }

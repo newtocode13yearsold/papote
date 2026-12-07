@@ -622,6 +622,13 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .avatar.big { width: 72px; height: 72px; font-size: 28px; }
 .avatar-edit { display: flex; align-items: center; gap: 16px; margin-bottom: 6px; }
 .avatar-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+/* Recadrer la photo de profil */
+.crop-stage { position: relative; width: min(300px, 100%); aspect-ratio: 1; margin: 4px auto 14px; border-radius: 14px; overflow: hidden; background: #000; touch-action: none; cursor: grab; user-select: none; }
+.crop-stage:active { cursor: grabbing; }
+.crop-stage canvas { display: block; width: 100%; height: 100%; }
+.crop-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(0, 0, 0, .55); outline: 2px solid rgba(255, 255, 255, .9); pointer-events: none; }
+.crop-zoom-row { display: flex; align-items: center; gap: 10px; width: min(300px, 100%); margin: 0 auto 8px; color: var(--muted); font-weight: 700; }
+.crop-zoom { flex: 1; accent-color: var(--accent); }
 
 /* ---------- Conversations épinglées, "écrit…" ---------- */
 .pin-btn[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-soft); }
@@ -867,6 +874,38 @@ body.in-call { overflow: hidden; }
 .call-screen.sharing .call-info { margin-top: 0; position: absolute; top: max(16px, env(safe-area-inset-top)); left: 16px; align-items: flex-start; text-shadow: 0 1px 4px rgba(0, 0, 0, .6); }
 .call-screen.sharing .call-info .avatar { display: none; }
 .call-screen.sharing .call-info strong { font-size: 18px; }
+/* Bouton « écrire » et son compteur de messages reçus */
+.call-btn { position: relative; }
+.call-badge {
+  position: absolute; top: -2px; right: -2px; min-width: 20px; height: 20px; padding: 0 5px; border-radius: 999px;
+  background: #ef4444; color: #fff; font-size: 11px; font-weight: 800; display: grid; place-items: center; line-height: 1;
+}
+.call-badge[hidden] { display: none; }
+
+/* Appel réduit : une vignette en haut à droite, la conversation reste utilisable dessous */
+.call-screen.mini {
+  inset: auto; top: calc(max(12px, env(safe-area-inset-top)) + 64px); right: 12px; width: 168px; min-height: 0;
+  padding: 12px 10px 10px; border-radius: 20px; overflow: hidden; cursor: pointer; justify-content: flex-start; gap: 10px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, .45);
+}
+.call-screen.mini.video { height: 230px; }
+.call-screen.mini #localVideo, .call-screen.mini #screenVideo, .call-screen.mini .share-pill { display: none; }
+.call-screen.mini.video #remoteVideo {
+  inset: 0; left: 0; bottom: auto; width: 100%; height: 100%; border-radius: 0; box-shadow: none; aspect-ratio: auto;
+}
+.call-screen.mini .call-info,
+.call-screen.mini.video.active .call-info,
+.call-screen.mini.sharing .call-info { position: relative; top: auto; left: auto; margin-top: 0; gap: 4px; align-items: center; }
+.call-screen.mini.video.active .call-info { align-self: flex-start; align-items: flex-start; }
+.call-screen.mini .call-info .avatar.big { width: 48px; height: 48px; font-size: 20px; box-shadow: none; }
+.call-screen.mini.sharing:not(.video) .call-info .avatar { display: grid; }
+.call-screen.mini .call-info strong { font-size: 15px; max-width: 148px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.call-screen.mini .call-info span:last-child { font-size: 13px; }
+.call-screen.mini .call-bar { gap: 10px; }
+.call-screen.mini .call-btn { width: 44px; height: 44px; }
+.call-screen.mini .call-btn svg { width: 20px; height: 20px; }
+.call-screen.mini #callCam, .call-screen.mini #callShare { display: none; }
+
 .share-pill {
   position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 84px);
   display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 999px;

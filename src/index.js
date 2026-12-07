@@ -2104,6 +2104,35 @@ async function readSession(request, env) {
   }
 }
 
+// Serveurs STUN/TURN pour les appels. Avec TURN_KEY_ID et TURN_KEY_API_TOKEN (clé TURN créée
+// dans le tableau de bord Cloudflare, rubrique Realtime > TURN Server), on donne aussi le relais TURN.
+// Les identifiants valent 24 h ; on les garde 12 h pour ne pas en redemander à chaque appel.
+const STUN_ONLY = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+let turnCache = null; // { at, servers }
+async function turnServers(env) {
+  if (!env.TURN_KEY_ID || !env.TURN_KEY_API_TOKEN) return STUN_ONLY;
+  if (turnCache && Date.now() - turnCache.at < 12 * HOUR) return turnCache.servers;
+  try {
+    const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${env.TURN_KEY_ID}/credentials/generate-ice-servers`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${env.TURN_KEY_API_TOKEN}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ ttl: 86400 }),
+    });
+    if (!r.ok) throw new Error(`turn ${r.status} ${await r.text()}`);
+    const d = await r.json();
+    // Le port 53 est bloqué par les navigateurs : on l'enlève pour ne pas attendre pour rien
+    const servers = (d.iceServers || []).map((s) => ({
+      ...s, urls: [].concat(s.urls).filter((u) => !/:53(\?|$)/.test(u)),
+    })).filter((s) => s.urls.length);
+    if (!servers.length) throw new Error('turn: empty');
+    turnCache = { at: Date.now(), servers };
+    return servers;
+  } catch (err) {
+    console.error(err);
+    return STUN_ONLY;
+  }
+}
+
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
@@ -2290,6 +2319,15 @@ async function route(request, env, url) {
       return im?.url ? { id: x.id, url: im.url, w: Number(im.width), h: Number(im.height), title: x.title || '' } : null;
     }).filter(Boolean);
     return json({ gifs });
+  }
+
+  // Serveurs pour les appels : GET /api/turn
+  // Le relais TURN de Cloudflare fait passer le son et l'image quand les deux appareils
+  // ne peuvent pas se parler directement (4G, box, réseau d'école…).
+  if (path === '/api/turn' && method === 'GET') {
+    const s = await readSession(request, env);
+    if (!s) return json({ error: 'logged-out' }, 401);
+    return json({ iceServers: await turnServers(env) }, 200, { 'Cache-Control': 'private, no-store' });
   }
 
   if (path === '/api/logout' && method === 'POST') {
