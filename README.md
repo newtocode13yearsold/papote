@@ -22,8 +22,6 @@ Et aussi :
 - **Épingler un message** en haut de la conversation, pour tout le monde.
 - **Profil et surnom** : touche le nom en haut de la conversation pour voir le profil d'un ami
   et lui donner un surnom que toi seul vois.
-- **Mini-jeux** (menu +) : dé 🎲, pile ou face 🪙, boule magique 🎱, morpion ❌⭕ et
-  pierre-feuille-ciseaux ✊. Le hasard est tiré par le serveur, donc personne ne peut tricher.
 - **Messages programmés ⏰** (menu +) : choisis l'heure, le message part tout seul, même Papote fermé.
 - **Règles et signalement 🚩** : on accepte les règles de Papote en créant son compte (les anciens comptes
   les acceptent à leur prochaine connexion). Un message gênant → clic droit / appui long → « Signaler ».

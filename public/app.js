@@ -118,11 +118,7 @@ function friendlyError(err) {
     'too-long': 'C’est trop long.',
     'too-many-stars': '500 messages enregistrés maximum. Retires-en d’abord.',
     'no-pin': 'Ce message ne peut pas être épinglé.',
-    'no-forward-game': 'Un jeu ne peut pas être transféré. Lance une nouvelle partie !',
-    'game-over': 'Cette partie est terminée.',
-    'not-your-turn': 'Ce n’est pas ton tour.',
-    'not-your-game': 'Cette partie se joue à deux : lance la tienne !',
-    'already-played': 'Tu as déjà joué.',
+    'no-forward-game': 'Un ancien jeu ne peut pas être transféré.',
     'bad-time': 'Choisis une heure dans le futur (dans 60 jours maximum).',
     'too-many-scheduled': '30 messages programmés maximum.',
     empty: 'Le message est vide.',
@@ -1453,7 +1449,6 @@ const ICONS = {
   unread: '<svg viewBox="0 0 24 24"><path d="M22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h11"/><path d="M2 6l10 7 4-2.8"/><circle cx="19.5" cy="4.5" r="2.5" fill="currentColor"/></svg>',
   clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>',
   user: '<svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/></svg>',
-  game: '<svg viewBox="0 0 24 24"><rect x="2" y="7" width="20" height="11" rx="5"/><path d="M7 11v3M5.5 12.5h3M15.5 12h.01M18 13.5h.01"/></svg>',
 };
 const TICK_LABEL = { pending: 'Envoi…', sent: 'Envoyé', seen: 'Vu' };
 
@@ -3907,7 +3902,6 @@ $('attachMenu').addEventListener('click', (e) => {
   if (b.dataset.attach === 'file') $('fileInput').click();
   else if (b.dataset.attach === 'once') $('onceInput').click();
   else if (b.dataset.attach === 'poll') openPollDialog();
-  else if (b.dataset.attach === 'game') openGamesDialog();
   else if (b.dataset.attach === 'schedule') openScheduleDialog();
 });
 
@@ -5006,194 +5000,14 @@ function openProfile(uid) {
   openGroupDialog('Profil', body, foot);
 }
 
-// ---------- Mini-jeux ----------
+// ---------- Anciens mini-jeux ----------
+// Les jeux ont été retirés : les anciens messages de jeu restent visibles, juste avec leur nom.
 const GAME_NAMES = { dice: '🎲 Lancer de dé', coin: '🪙 Pile ou face', ball: '🎱 Boule magique', ttt: '❌⭕ Morpion', rps: '✊ Pierre-feuille-ciseaux' };
-const DICE_FACES = ['⚀', '⚁', '⚂', '⚃', '⚄', '⚅'];
-const RPS_EMOJI = { r: '✊', p: '✋', s: '✌️' };
-const RPS_NAME = { r: 'Pierre', p: 'Feuille', s: 'Ciseaux' };
 function gameLabel(g) { return GAME_NAMES[g?.type] || '🎮 Jeu'; }
-
-function sendGame(game, preview) {
-  const chatId = openChatId;
-  if (!chatId) return;
-  sendMessage(chatId, { game, preview: { game: preview } }).catch((err) => toast(friendlyError(err)));
-}
-async function playMove(msgId, data) {
-  try { await api.call('play', { chatId: openChatId, msgId, ...data }); }
-  catch (err) { toast(friendlyError(err)); }
-}
-// Pierre, feuille ou ciseaux ? (pour lancer une partie, ou pour répondre)
-function rpsButtons(onPick) {
-  const row = mk('div', 'rps-picks');
-  for (const k of ['r', 'p', 's']) {
-    const b = mk('button', 'rps-pick');
-    b.type = 'button';
-    b.title = RPS_NAME[k];
-    b.setAttribute('aria-label', RPS_NAME[k]);
-    b.append(mk('span', 'rps-emoji', RPS_EMOJI[k]), mk('small', '', RPS_NAME[k]));
-    b.onclick = (e) => { e.stopPropagation(); onPick(k); };
-    row.append(b);
-  }
-  return row;
-}
-
 function gameCard(m) {
-  const g = m.game;
-  const box = mk('div', `game game-${g.type}`);
-  box.append(mk('small', 'game-title', gameLabel(g)));
-  const who = nameOfUid(m.from);
-  if (g.pending) { box.append(mk('div', 'game-big rolling', g.type === 'coin' ? '🪙' : g.type === 'ball' ? '🎱' : '🎲')); return box; }
-
-  if (g.type === 'dice') {
-    box.append(mk('div', 'game-big dice-face', DICE_FACES[g.v - 1] || '🎲'));
-    box.append(mk('div', 'game-status', `${who === 'Toi' ? 'Tu as' : who + ' a'} fait ${g.v} !`));
-  } else if (g.type === 'coin') {
-    box.append(mk('div', 'game-big coin-face', '🪙'));
-    box.append(mk('div', 'game-status', `${g.v === 'pile' ? 'Pile' : 'Face'} !`));
-  } else if (g.type === 'ball') {
-    box.append(mk('div', 'ball-q', `« ${g.q} »`));
-    const a = mk('div', 'ball-a');
-    a.append(mk('span', 'game-big', '🎱'), mk('strong', '', g.v));
-    box.append(a);
-  } else if (g.type === 'ttt') {
-    box.append(tttBoard(m));
-  } else if (g.type === 'rps') {
-    box.append(rpsBoard(m));
-  }
+  const box = mk('div', 'game');
+  box.append(mk('small', 'game-title', gameLabel(m.game)), mk('div', 'game-gone', 'Les jeux ne sont plus disponibles.'));
   return box;
-}
-
-function tttBoard(m) {
-  const g = m.game;
-  const wrap = mk('div', 'ttt-wrap');
-  const players = mk('div', 'ttt-players');
-  players.append(mk('span', g.turn === 'x' && !g.win ? 'turn' : '', `❌ ${nameOfUid(g.x)}`),
-    mk('span', g.turn === 'o' && !g.win ? 'turn' : '', `⭕ ${g.o ? nameOfUid(g.o) : '…'}`));
-  const turnUid = g.turn === 'x' ? g.x : g.o;
-  const myTurn = !g.win && !m.pending && (turnUid === me.uid || (g.turn === 'o' && !g.o && g.x !== me.uid));
-  const grid = mk('div', 'ttt');
-  for (let i = 0; i < 9; i++) {
-    const v = g.b[i];
-    const cell = mk('button', 'ttt-cell' + (g.line?.includes(i) ? ' win' : '') + (v !== '.' ? ' full' : ''), v === 'x' ? '❌' : v === 'o' ? '⭕' : '');
-    cell.type = 'button';
-    cell.disabled = !myTurn || v !== '.';
-    cell.setAttribute('aria-label', `Case ${i + 1}${v === 'x' ? ' : croix' : v === 'o' ? ' : rond' : ''}`);
-    cell.onclick = (e) => {
-      e.stopPropagation();
-      grid.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-      cell.textContent = g.turn === 'x' ? '❌' : '⭕';
-      playMove(m.id, { cell: i });
-    };
-    grid.append(cell);
-  }
-  let status;
-  if (g.win === 'draw') status = 'Match nul 🤝';
-  else if (g.win) {
-    const w = g.win === 'x' ? g.x : g.o;
-    status = w === me.uid ? 'Tu as gagné ! 🎉' : `${nameOfUid(w)} a gagné ! 🏆`;
-  } else if (myTurn) status = 'À toi de jouer !';
-  else if (!g.o) status = g.x === me.uid ? 'En attente d’un adversaire…' : `Au tour de ${nameOfUid(g.x)}…`;
-  else if (g.x !== me.uid && g.o !== me.uid) status = `Partie entre ${nameOfUid(g.x)} et ${nameOfUid(g.o)}`;
-  else status = `Au tour de ${nameOfUid(turnUid)}…`;
-  wrap.append(players, grid, mk('div', 'game-status' + (myTurn ? ' go' : ''), status));
-  if (g.win && (g.x === me.uid || g.o === me.uid)) wrap.append(againButton(() => startTtt()));
-  return wrap;
-}
-
-function rpsBoard(m) {
-  const g = m.game;
-  const wrap = mk('div', 'rps-wrap');
-  if (g.done) {
-    const [a, b] = Object.keys(g.picks);
-    const duel = mk('div', 'rps-duel');
-    for (const u of [a, b]) {
-      const side = mk('div', 'rps-side' + (g.winner === u ? ' won' : ''));
-      side.append(mk('span', 'rps-emoji', RPS_EMOJI[g.picks[u]]), mk('small', '', nameOfUid(u)));
-      duel.append(side);
-    }
-    duel.insertBefore(mk('span', 'rps-vs', 'contre'), duel.lastChild);
-    wrap.append(duel);
-    let status = 'Égalité ! 🤝';
-    if (g.winner) status = g.winner === me.uid ? 'Tu as gagné ! 🎉' : `${nameOfUid(g.winner)} a gagné ! 🏆`;
-    wrap.append(mk('div', 'game-status', status));
-    if (a === me.uid || b === me.uid) wrap.append(againButton(() => openRpsPick()));
-    return wrap;
-  }
-  const picked = g.picked || [];
-  if (picked.includes(me.uid)) {
-    wrap.append(mk('div', 'game-status', m.pending ? 'Envoi…' : 'Tu as choisi en secret 🤫 En attente de l’autre…'));
-  } else {
-    wrap.append(mk('div', 'game-status go', `${nameOfUid(g.a)} a choisi en secret 🤫 À toi !`));
-    wrap.append(rpsButtons((k) => {
-      wrap.querySelectorAll('button').forEach((b) => { b.disabled = true; });
-      playMove(m.id, { pick: k });
-    }));
-  }
-  return wrap;
-}
-
-function againButton(fn) {
-  const b = mk('button', 'btn ghost tiny game-again', '🔁 Revanche');
-  b.type = 'button';
-  b.onclick = (e) => { e.stopPropagation(); fn(); };
-  return b;
-}
-function startTtt() {
-  sendGame({ type: 'ttt' }, { type: 'ttt', x: me.uid, o: null, b: '.........', turn: 'x', win: null, line: null });
-}
-function openRpsPick() {
-  const done = () => groupDialog.close();
-  const body = [mk('p', 'settings-note', 'Ton choix reste secret jusqu’à ce que l’autre ait joué.'), rpsButtons((k) => {
-    done();
-    sendGame({ type: 'rps', pick: k }, { type: 'rps', a: me.uid, picked: [me.uid] });
-  })];
-  const cancel = mk('button', 'btn ghost', 'Annuler');
-  cancel.type = 'button';
-  cancel.onclick = done;
-  openGroupDialog('✊ Pierre, feuille ou ciseaux ?', body, [cancel]);
-}
-function openBallDialog() {
-  const q = document.createElement('input');
-  q.type = 'text';
-  q.maxLength = 150;
-  q.placeholder = 'ex. Est-ce qu’il va neiger demain ?';
-  q.setAttribute('aria-label', 'Ta question');
-  const msg = mk('p', 'msg');
-  const ask = mk('button', 'btn primary', 'Demander 🎱');
-  ask.type = 'button';
-  ask.onclick = () => {
-    const question = q.value.trim();
-    if (!question) { setMsg(msg, 'Pose une question.'); q.focus(); return; }
-    groupDialog.close();
-    sendGame({ type: 'ball', q: question }, { type: 'ball', pending: true });
-  };
-  q.onkeydown = (e) => { if (e.key === 'Enter') { e.preventDefault(); ask.click(); } };
-  const cancel = mk('button', 'btn ghost', 'Annuler');
-  cancel.type = 'button';
-  cancel.onclick = () => groupDialog.close();
-  openGroupDialog('🎱 Boule magique', [mk('p', 'settings-note', 'Pose une question qui se répond par oui ou non : la boule magique répond pour tout le monde.'), q, msg], [cancel, ask]);
-  setTimeout(() => q.focus(), 50);
-}
-function openGamesDialog() {
-  if (!openChatId) return;
-  const done = () => groupDialog.close();
-  const grid = mk('div', 'games-grid');
-  const tile = (emoji, title, sub, fn) => {
-    const b = mk('button', 'game-tile');
-    b.type = 'button';
-    b.append(mk('span', 'game-tile-emoji', emoji), mk('strong', '', title), mk('small', '', sub));
-    b.onclick = fn;
-    grid.append(b);
-  };
-  tile('🎲', 'Dé', 'Lance un dé de 1 à 6', () => { done(); sendGame({ type: 'dice' }, { type: 'dice', pending: true }); });
-  tile('🪙', 'Pile ou face', 'Pour se départager', () => { done(); sendGame({ type: 'coin' }, { type: 'coin', pending: true }); });
-  tile('🎱', 'Boule magique', 'Elle répond à tes questions', openBallDialog);
-  tile('❌', 'Morpion', 'Aligne 3 symboles', () => { done(); startTtt(); });
-  tile('✊', 'Pierre-feuille-ciseaux', 'Choix secret, puis duel', openRpsPick);
-  const cancel = mk('button', 'btn ghost', 'Fermer');
-  cancel.type = 'button';
-  cancel.onclick = done;
-  openGroupDialog('🎮 Jouer', [grid, mk('p', 'settings-note', 'Le hasard est tiré par le serveur : personne ne peut tricher !')], [cancel]);
 }
 
 // ---------- Messages programmés ⏰ ----------

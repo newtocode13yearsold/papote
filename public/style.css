@@ -963,53 +963,10 @@ code.fmt, .keys code.raw { font-family: ui-monospace, Consolas, monospace; font-
 .profile-who .online-txt { color: var(--ok); font-weight: 600; }
 .danger-txt { color: var(--danger); }
 
-/* ---------- Mini-jeux ---------- */
-.bubble.game-msg { min-width: min(240px, 75vw); }
-.game { display: flex; flex-direction: column; align-items: center; gap: 6px; white-space: normal; text-align: center; padding: 2px 0; }
+/* ---------- Anciens mini-jeux ---------- */
+.game { display: flex; flex-direction: column; align-items: center; gap: 4px; white-space: normal; text-align: center; padding: 2px 0; }
 .game-title { opacity: .75; font-weight: 700; font-size: 12px; }
-.game-big { font-size: 52px; line-height: 1.1; }
-.game-status { font-weight: 700; }
-.game-status.go { animation: pulse 1.4s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .55; } }
-.game .rolling { animation: roll .6s linear infinite; }
-@keyframes roll { to { transform: rotate(360deg); } }
-.bubble.new .dice-face { animation: dice .7s cubic-bezier(.3, 1.6, .5, 1); }
-@keyframes dice { from { transform: rotate(-540deg) scale(.3); opacity: 0; } }
-.bubble.new .coin-face { animation: coin .8s ease-out; }
-@keyframes coin { from { transform: rotateY(1080deg) translateY(-30px); } 60% { transform: rotateY(200deg) translateY(-10px); } }
-.ball-q { font-style: italic; overflow-wrap: anywhere; }
-.ball-a { display: flex; align-items: center; gap: 10px; }
-.ball-a .game-big { font-size: 38px; }
-.bubble.new .ball-a { animation: pop .5s ease-out; }
-.ttt-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.ttt-players { display: flex; gap: 12px; font-size: 13px; }
-.ttt-players span { opacity: .65; }
-.ttt-players span.turn { opacity: 1; font-weight: 800; text-decoration: underline; text-underline-offset: 3px; }
-.ttt { display: grid; grid-template-columns: repeat(3, 56px); grid-template-rows: repeat(3, 56px); gap: 4px; }
-.ttt-cell { border: 2px solid color-mix(in srgb, currentColor 30%, transparent); background: color-mix(in srgb, currentColor 8%, transparent); color: inherit; border-radius: 10px; font-size: 26px; line-height: 1; padding: 0; cursor: pointer; }
-.ttt-cell:not(:disabled):hover { background: color-mix(in srgb, currentColor 20%, transparent); border-color: currentColor; }
-.ttt-cell:disabled { cursor: default; }
-.ttt-cell.full { animation: pop .2s ease-out; }
-.ttt-cell.win { background: var(--ok); border-color: var(--ok); }
-.rps-wrap { display: flex; flex-direction: column; align-items: center; gap: 8px; }
-.rps-picks { display: flex; gap: 8px; justify-content: center; }
-.rps-pick { display: flex; flex-direction: column; align-items: center; gap: 2px; border: 2px solid color-mix(in srgb, currentColor 30%, transparent); background: color-mix(in srgb, currentColor 8%, transparent); color: inherit; font: inherit; border-radius: 14px; padding: 6px 10px; cursor: pointer; min-width: 64px; transition: transform .1s; }
-dialog .rps-pick { color: var(--text); }
-.rps-pick:not(:disabled):hover { border-color: currentColor; transform: translateY(-2px); }
-.rps-pick small { font-size: 11px; font-weight: 600; }
-.rps-emoji { font-size: 30px; line-height: 1.1; }
-.rps-duel { display: flex; align-items: center; gap: 12px; }
-.rps-side { display: flex; flex-direction: column; align-items: center; opacity: .6; }
-.rps-side.won { opacity: 1; transform: scale(1.15); }
-.rps-side .rps-emoji { font-size: 40px; }
-.bubble.new .rps-side { animation: pop .4s ease-out; }
-.rps-vs { font-size: 12px; opacity: .7; }
-.game-again { margin-top: 2px; color: inherit; }
-.games-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr)); gap: 8px; }
-.game-tile { display: flex; flex-direction: column; align-items: center; gap: 2px; border: 1px solid var(--line); background: var(--panel-2); color: var(--text); font: inherit; border-radius: 16px; padding: 12px 8px; cursor: pointer; text-align: center; }
-.game-tile:hover { border-color: var(--accent); background: var(--accent-soft); }
-.game-tile-emoji { font-size: 34px; }
-.game-tile small { color: var(--muted); font-size: 12px; }
+.game-gone { font-style: italic; opacity: .8; }
 
 /* ---------- Messages programmés ---------- */
 dialog textarea { width: 100%; resize: vertical; font: inherit; }

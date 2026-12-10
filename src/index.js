@@ -86,49 +86,9 @@ function fileLabel(kind, type, name) {
   return cut('📎 ' + name, 80);
 }
 
-// ---------- Mini-jeux dans la conversation ----------
-// 🎲 dé, 🪙 pile ou face, 🎱 boule magique : le serveur tire au sort (personne ne peut tricher)
-// ❌⭕ morpion et ✊ pierre-feuille-ciseaux : on joue à deux, chacun son tour
+// ---------- Anciens mini-jeux ----------
+// Les jeux ont été retirés : on garde juste leur nom pour les anciens messages.
 const GAME_LABELS = { dice: '🎲 Lancer de dé', coin: '🪙 Pile ou face', ball: '🎱 Boule magique', ttt: '❌⭕ Morpion', rps: '✊ Pierre-feuille-ciseaux' };
-const BALL = [
-  'Oui, sans aucun doute', 'C’est certain', 'Compte là-dessus', 'Très probablement', 'Les signes disent oui',
-  'Repose ta question plus tard', 'Mieux vaut ne pas te le dire maintenant', 'Concentre-toi et redemande',
-  'N’y compte pas', 'Ma réponse est non', 'Très peu probable', 'J’en doute fort',
-];
-const RPS = ['r', 'p', 's']; // pierre, feuille, ciseaux
-const TTT_LINES = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]];
-function roll(n) { return crypto.getRandomValues(new Uint32Array(1))[0] % n; }
-function newGame(uid, g) {
-  must(g && typeof g === 'object' && Object.hasOwn(GAME_LABELS, g.type), 'invalid');
-  if (g.type === 'dice') return { type: 'dice', v: roll(6) + 1 };
-  if (g.type === 'coin') return { type: 'coin', v: roll(2) ? 'pile' : 'face' };
-  if (g.type === 'ball') {
-    const q = typeof g.q === 'string' ? g.q.trim().replace(/\s+/g, ' ') : '';
-    must(q.length >= 1 && q.length <= 150, 'invalid');
-    return { type: 'ball', q, v: BALL[roll(BALL.length)] };
-  }
-  if (g.type === 'ttt') return { type: 'ttt', x: uid, o: null, b: '.........', turn: 'x', win: null, line: null };
-  must(RPS.includes(g.pick), 'invalid');
-  return { type: 'rps', a: uid, picks: { [uid]: g.pick } };
-}
-// Ce que tout le monde voit (au pierre-feuille-ciseaux, on ne montre pas le choix avant que les deux aient joué)
-function gamePayload(g) {
-  if (g.type !== 'rps') return g;
-  const who = Object.keys(g.picks);
-  if (who.length < 2) return { type: 'rps', a: g.a, picked: who };
-  const [p, q] = who;
-  const a = g.picks[p];
-  const b = g.picks[q];
-  const beats = { r: 's', p: 'r', s: 'p' };
-  const winner = a === b ? null : beats[a] === b ? p : q;
-  return { type: 'rps', a: g.a, picks: g.picks, done: true, winner };
-}
-function tttResult(b) {
-  for (const l of TTT_LINES) {
-    if (b[l[0]] !== '.' && b[l[0]] === b[l[1]] && b[l[1]] === b[l[2]]) return { win: b[l[0]], line: l };
-  }
-  return b.includes('.') ? null : { win: 'draw', line: null };
-}
 
 // Une action refusée (on renvoie le code au navigateur, qui affiche un message)
 class Refuse extends Error {
@@ -1394,7 +1354,7 @@ export class Papote extends DurableObject {
       if (r.gif) { try { m.gif = JSON.parse(r.gif); } catch {} }
       if (r.sticker) { try { const st = JSON.parse(r.sticker); m.sticker = { url: `/api/sticker/${st.id}`, w: st.w, h: st.h, id: st.id }; } catch {} }
       if (r.poll) { try { m.poll = { ...JSON.parse(r.poll), votes: votes.get(r.id) || {} }; } catch {} }
-      if (r.game) { try { m.game = gamePayload(JSON.parse(r.game)); } catch {} }
+      if (r.game) { try { m.game = { type: JSON.parse(r.game).type }; } catch { m.game = {}; } }
       if (r.once) {
         m.once = { url: `/api/blob/${r.chat_id}/${r.blob_id}`, views: views.get(r.id) || [] };
       } else if (r.blob_id) {
@@ -1877,7 +1837,7 @@ const OPS = {
   },
 
   // Envoyer un message (texte, photo, fichier, GIF, sticker, sondage ; peut répondre à un autre message)
-  send(uid, { chatId, mid, text, replyTo, blob, gif, sticker, poll, once, game }) {
+  send(uid, { chatId, mid, text, replyTo, blob, gif, sticker, poll, once }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && this.isMember(chatId, uid));
     must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
@@ -1926,12 +1886,7 @@ const OPS = {
       pl = JSON.stringify({ q, opts });
       text = '';
     }
-    // Un mini-jeu (dé, pile ou face, morpion...)
-    let gm = null;
-    if (game != null && !b && !g && !st && !pl) {
-      gm = JSON.stringify(newGame(uid, game));
-      text = '';
-    }
+    const gm = null; // les mini-jeux ont été retirés
     must(b || g || st || pl || gm || text.trim().length > 0, 'empty');
     must(this.hit(`send:${uid}`, 3000, DAY), 'too-many');
 
@@ -2231,46 +2186,6 @@ const OPS = {
     this.sql.exec('UPDATE users SET nicks = ? WHERE uid = ?', JSON.stringify(nicks), uid);
     this.sendTo([uid], { t: 'nicks', nicks });
     return { nicks };
-  },
-
-  // 🎮 Jouer son coup (morpion : une case ; pierre-feuille-ciseaux : son choix)
-  play(uid, { chatId, msgId, cell, pick }) {
-    const c = this.chatRow(chatId);
-    must(c && c.accepted && this.isMember(chatId, uid));
-    const r = this.one('SELECT id, from_uid, game FROM messages WHERE id = ? AND chat_id = ? AND deleted = 0', String(msgId), chatId);
-    must(r && r.game, 'not-found');
-    if (!c.is_group) must(!this.memberUids(chatId).some((o) => o !== uid && this.isBlocked(uid, o)), 'blocked');
-    const g = JSON.parse(r.game);
-    let next = null; // à qui c'est le tour (pour le prévenir)
-    if (g.type === 'ttt') {
-      must(!g.win, 'game-over');
-      must(Number.isInteger(cell) && cell >= 0 && cell < 9 && g.b[cell] === '.', 'invalid');
-      let me;
-      if (uid === g.x) me = 'x';
-      else {
-        if (!g.o) g.o = uid;
-        must(uid === g.o, 'not-your-game');
-        me = 'o';
-      }
-      must(g.turn === me, 'not-your-turn');
-      g.b = g.b.slice(0, cell) + me + g.b.slice(cell + 1);
-      const res = tttResult(g.b);
-      if (res) { g.win = res.win; g.line = res.line; } else { g.turn = me === 'x' ? 'o' : 'x'; next = g.turn === 'x' ? g.x : g.o; }
-    } else if (g.type === 'rps') {
-      must(RPS.includes(pick), 'invalid');
-      const who = Object.keys(g.picks);
-      must(who.length < 2, 'game-over');
-      must(!g.picks[uid], 'already-played');
-      g.picks[uid] = pick;
-    } else {
-      must(false, 'invalid');
-    }
-    this.sql.exec('UPDATE messages SET game = ? WHERE id = ?', JSON.stringify(g), r.id);
-    this.sendUpdates(chatId, r.id);
-    if (next && next !== uid && !this.mutedOf(next).includes(chatId)) {
-      const me = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
-      this.notify([next], { title: '❌⭕ Morpion', body: `${me} a joué : à toi !`, chatId, tag: `game-${r.id}` });
-    }
   },
 
   // ⏰ Programmer un message (envoyé tout seul à l'heure choisie, même Papote fermé)
