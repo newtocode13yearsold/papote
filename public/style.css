@@ -1038,3 +1038,25 @@ kbd { display: inline-block; font: 600 12px/1 ui-monospace, Consolas, monospace;
 .pw-eye .eye-off, .pw-eye[aria-pressed=true] .eye-on { display: none; }
 .pw-eye[aria-pressed=true] .eye-off { display: block; }
 input[readonly] { opacity: .75; }
+
+/* Règles de Papote (inscription + fenêtre) */
+.form label.check-row { flex-direction: row; align-items: flex-start; gap: 10px; font-weight: 400; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.form label.check-row input { width: 18px; height: 18px; flex: none; margin: 1px 0 0; accent-color: var(--accent); }
+.check-row a { color: var(--accent-text, var(--accent)); font-weight: 600; }
+.rules-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 10px; }
+.rules-list li { display: flex; gap: 10px; align-items: flex-start; line-height: 1.4; font-size: 15px; }
+.rules-icon { font-size: 20px; line-height: 1.1; flex: none; }
+#groupDialog.must-accept #groupClose { display: none; }
+
+/* Signaler / messages signalés (admin) */
+.group-body textarea { width: 100%; box-sizing: border-box; margin: 8px 0 4px; resize: vertical; font: inherit; }
+.report-card { border: 1px solid var(--line); border-radius: 14px; padding: 12px; margin-bottom: 10px; }
+.report-head { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
+.report-when { color: var(--muted); font-size: 12px; }
+.report-text { margin: 8px 0; padding: 8px 10px; border-radius: 10px; background: var(--panel-2); white-space: pre-wrap; overflow-wrap: anywhere; }
+.report-why { margin: 4px 0; color: var(--danger); font-size: 13px; font-weight: 600; }
+.report-note { margin: 4px 0; font-size: 13px; font-style: italic; }
+.report-card .inline-row { margin-top: 8px; }
+.icon-btn.has-dot { position: relative; }
+.icon-btn.has-dot::after { content: ''; position: absolute; top: 5px; right: 5px; width: 9px; height: 9px; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 2px var(--panel, #fff); }
+.pick-row:has(input[type=radio]) .pick-name { white-space: normal; }

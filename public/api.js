@@ -159,7 +159,7 @@ export const api = {
     return data.uid ? data : null;
   },
   async signup(email, username, password) {
-    return post('/api/signup', { email, username, key: await passwordKey(email, password) });
+    return post('/api/signup', { email, username, rules: true, key: await passwordKey(email, password) });
   },
   async login(email, password) {
     return post('/api/login', { email, key: await passwordKey(email, password) });

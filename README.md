@@ -25,6 +25,10 @@ Et aussi :
 - **Mini-jeux** (menu +) : dé 🎲, pile ou face 🪙, boule magique 🎱, morpion ❌⭕ et
   pierre-feuille-ciseaux ✊. Le hasard est tiré par le serveur, donc personne ne peut tricher.
 - **Messages programmés ⏰** (menu +) : choisis l'heure, le message part tout seul, même Papote fermé.
+- **Règles et signalement 🚩** : on accepte les règles de Papote en créant son compte (les anciens comptes
+  les acceptent à leur prochaine connexion). Un message gênant → clic droit / appui long → « Signaler ».
+  L'admin le voit dans *Personnaliser → Messages signalés* et peut le supprimer pour tout le monde
+  (les photos signalées ne lui sont jamais montrées, seulement le texte).
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
   ↑ pour modifier ton dernier message.
 

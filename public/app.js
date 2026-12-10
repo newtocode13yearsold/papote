@@ -93,6 +93,7 @@ function friendlyError(err) {
     'username-taken': 'Ce pseudo est déjà pris, choisis-en un autre.',
     'bad-credentials': 'Email ou mot de passe incorrect.',
     'too-many': 'Trop d’essais. Réessaie dans quelques minutes.',
+    rules: 'Pour créer ton compte, coche « J’accepte les règles de Papote ».',
     network: 'Pas de connexion internet.',
     'already-sent': 'Demande déjà envoyée, attends sa réponse.',
     'already-friends': 'Vous êtes déjà amis.',
@@ -226,6 +227,7 @@ $('signupForm').addEventListener('submit', async (e) => {
   }
   if (!USERNAME_RE.test(username)) return setMsg($('authMsg'), 'Pseudo : 3 à 20 caractères (lettres, chiffres, _ ou .).');
   if (password.length < 6) return setMsg($('authMsg'), 'Mot de passe trop court (6 caractères minimum).');
+  if (!f.rules.checked) return setMsg($('authMsg'), 'Pour créer ton compte, coche « J’accepte les règles de Papote ».');
 
   btn.disabled = true;
   setMsg($('authMsg'), '');
@@ -405,6 +407,7 @@ function onServer(ev) {
     case 'scheduled': scheduled = ev.list || []; paintChatFlags(); refreshScheduleDialog(); break;
     case 'notice': if (ev.from !== me?.uid && ev.chatId === openChatId) toast(ev.text); break;
     case 'call': onCallSignal(ev); break;
+    case 'reports': onReportCount(ev.count || 0); break;
     case 'offline': setOffline(true); break;
     case 'loggedOut':
       cleanup();
@@ -438,6 +441,9 @@ function onReady(s) {
   pushKey = s.pushKey || null;
   gifsEnabled = !!s.gifs;
   $('adminBox').hidden = !s.admin;
+  isAdmin = !!s.admin;
+  setReportCount(s.reports || 0);
+  if (s.rulesOk === false) openRules(true);
   $('myAccount').textContent = s.email ? `Tu es connecté avec : ${s.email}${s.admin ? ' (admin)' : ''}` : '';
   if (s.email) rememberEmail(s.email);
   typingNow.clear();
@@ -1411,6 +1417,7 @@ const ICONS = {
   trash: '<svg viewBox="0 0 24 24"><path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14"/></svg>',
   copy: '<svg viewBox="0 0 24 24"><rect x="9" y="9" width="12" height="12" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
   forward: '<svg viewBox="0 0 24 24"><path d="M15 14l5-5-5-5"/><path d="M20 9H9.5a5.5 5.5 0 0 0 0 11H13"/></svg>',
+  flag: '<svg viewBox="0 0 24 24"><path d="M4 22V4M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1"/></svg>',
   eyeOff: '<svg viewBox="0 0 24 24"><path d="M17.9 17.9A10 10 0 0 1 12 20c-7 0-10-8-10-8a18 18 0 0 1 4.1-5.9M9.9 4.2A9 9 0 0 1 12 4c7 0 10 8 10 8a18 18 0 0 1-2.2 3.2M14.1 14.1a3 3 0 1 1-4.2-4.2M2 2l20 20"/></svg>',
   sticker: '<svg viewBox="0 0 24 24"><path d="M21 12V5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h7z"/><path d="M21 12h-5a4 4 0 0 0-4 4v5M8.5 14.5s1 1.5 3.5 1.5M9 9h.01M15 9h.01"/></svg>',
   bellOff: '<svg viewBox="0 0 24 24"><path d="M13.7 21a2 2 0 0 1-3.4 0M18.6 13A17 17 0 0 1 18 8M6.3 6.3A6 6 0 0 0 6 8c0 7-3 9-3 9h14M18 8a6 6 0 0 0-9.3-5M2 2l20 20"/></svg>',
@@ -1629,6 +1636,7 @@ function openReactPicker(bubble) {
   if (!m.once && !m.expires && !chatBlocked(c)) action(ICONS.pin, c.pinned?.id === m.id ? 'Détacher' : 'Épingler', togglePinMsg);
   if (m.from === me.uid && !m.voice && !m.poll && !m.sticker && !m.once) action(ICONS.edit, 'Modifier', startEdit);
   action(ICONS.eyeOff, 'Supprimer pour moi', hideMessage, 'danger');
+  if (m.from !== me.uid) action(ICONS.flag, 'Signaler', reportMessage, 'danger');
   if (m.from === me.uid) action(ICONS.trash, 'Supprimer pour tout le monde', deleteMessage, 'danger');
   reactPicker.replaceChildren(row, more, actions);
   reactPicker.hidden = false;
@@ -3198,6 +3206,168 @@ async function adminCreateResetLink() {
   }
 }
 $('adminResetBtn').addEventListener('click', adminCreateResetLink);
+
+// ---------- Règles de Papote ----------
+const RULES = [
+  ['🤝', 'Respecte les autres : pas d’insultes, de moqueries, de menaces ni de harcèlement.'],
+  ['📵', 'Pas de photo ou de vidéo de quelqu’un sans son accord. Jamais de photo intime ou dénudée, même pour rire.'],
+  ['🚫', 'Rien d’illégal : pas de racisme, de haine, de violence, de contenu sexuel, de drogue ni d’arnaque.'],
+  ['🎭', 'Ne te fais pas passer pour quelqu’un d’autre.'],
+  ['🔒', 'Ne donne pas ton adresse, ton numéro ou ton mot de passe à des gens que tu ne connais pas en vrai.'],
+];
+function rulesBody() {
+  const list = mk('ol', 'rules-list');
+  for (const [icon, text] of RULES) {
+    const li = mk('li');
+    li.append(mk('span', 'rules-icon', icon), mk('span', '', text));
+    list.append(li);
+  }
+  return [
+    list,
+    mk('p', 'settings-note', 'Un message te dérange ? Appuie dessus (ou clic droit) → « Signaler ». L’admin de Papote le verra et pourra le supprimer. Tu peux aussi bloquer la personne.'),
+    mk('p', 'settings-note', 'Harcèlement : parles-en à un adulte, ou appelle le 3018 (gratuit, anonyme, 7 jours sur 7).'),
+  ];
+}
+// mustAccept : compte créé avant les règles, il faut les accepter pour continuer
+function openRules(mustAccept = false) {
+  const foot = [];
+  if (mustAccept) {
+    const ok = mk('button', 'btn primary small', 'J’accepte les règles'); ok.type = 'button';
+    ok.onclick = async () => {
+      ok.disabled = true;
+      try { await api.call('acceptRules', {}); groupDialog.close(); toast('Merci ✓'); }
+      catch (err) { ok.disabled = false; toast(friendlyError(err)); }
+    };
+    foot.push(ok);
+  } else {
+    const close = mk('button', 'btn ghost small', 'Fermer'); close.type = 'button';
+    close.onclick = () => groupDialog.close();
+    foot.push(close);
+  }
+  const body = rulesBody();
+  if (mustAccept) body.unshift(mk('p', 'settings-note', 'Papote a maintenant des règles. Lis-les et accepte-les pour continuer.'));
+  openGroupDialog('Les règles de Papote', body, foot);
+  groupDialog.classList.toggle('must-accept', mustAccept);
+}
+// Tant que les règles ne sont pas acceptées, on ne peut pas fermer la fenêtre
+groupDialog.addEventListener('cancel', (e) => { if (groupDialog.classList.contains('must-accept')) e.preventDefault(); });
+groupDialog.addEventListener('close', () => groupDialog.classList.remove('must-accept'));
+$('rulesLink').addEventListener('click', (e) => { e.preventDefault(); openRules(); });
+$('rulesBtn').addEventListener('click', () => { settings.close(); openRules(); });
+
+// ---------- Signaler un message ----------
+const REPORT_REASONS = [
+  ['harcelement', 'Harcèlement, insultes ou moqueries'],
+  ['intime', 'Photo intime ou gênante de quelqu’un'],
+  ['menace', 'Menace ou violence'],
+  ['haine', 'Racisme ou haine'],
+  ['autre', 'Autre chose qui ne respecte pas les règles'],
+];
+function reportMessage(msgId) {
+  const chatId = openChatId;
+  const m = currentMsgs.find((x) => x.id === msgId);
+  if (!m) return;
+  const author = userName(m.from);
+  const list = mk('div', 'pick-list');
+  for (const [value, label] of REPORT_REASONS) {
+    const row = mk('label', 'pick-row');
+    const radio = document.createElement('input');
+    radio.type = 'radio'; radio.name = 'reportReason'; radio.value = value;
+    row.append(mk('span', 'pick-name', label), radio);
+    list.append(row);
+  }
+  const note = document.createElement('textarea');
+  note.maxLength = 300; note.rows = 2;
+  note.placeholder = 'Tu veux en dire plus ? (pas obligatoire)';
+  note.setAttribute('aria-label', 'Détails du signalement');
+  const blockRow = mk('label', 'pick-row');
+  const blockBox = document.createElement('input');
+  blockBox.type = 'checkbox';
+  blockRow.append(mk('span', 'pick-name', `Bloquer aussi ${author}`), blockBox);
+  const msg = mk('p', 'msg');
+  const body = [
+    mk('p', 'settings-note', `Le message de ${author} sera envoyé à l’admin de Papote. ${author} ne saura pas que c’est toi.`),
+    mk('h3', '', 'Pourquoi ?'), list, note,
+  ];
+  if (!isBlockedByMe(m.from)) body.push(blockRow);
+  body.push(msg);
+  const cancel = mk('button', 'btn ghost small', 'Annuler'); cancel.type = 'button';
+  cancel.onclick = () => groupDialog.close();
+  const send = mk('button', 'btn primary small', 'Signaler'); send.type = 'button';
+  send.onclick = async () => {
+    const reason = list.querySelector('input:checked')?.value;
+    if (!reason) return setMsg(msg, 'Choisis une raison.');
+    send.disabled = true;
+    try {
+      const r = await api.call('report', { chatId, msgId, reason, note: note.value });
+      groupDialog.close();
+      toast(r?.admins === false ? 'Signalé. (Personne n’est encore admin de Papote.)' : 'Merci, c’est signalé à l’admin ✓');
+      if (blockBox.checked) {
+        const r2 = await api.call('block', { other: m.from, blocked: true }).catch(() => null);
+        if (r2?.blocks) blocks = r2.blocks; else blocks = [...new Set([...blocks, m.from])];
+        renderLists(); refreshOpenChat();
+      }
+    } catch (err) {
+      send.disabled = false;
+      setMsg(msg, friendlyError(err));
+    }
+  };
+  openGroupDialog('Signaler ce message', body, [cancel, send]);
+}
+
+// ---------- Admin : les messages signalés ----------
+let isAdmin = false;
+let reportCount = 0;
+function setReportCount(n) {
+  reportCount = n;
+  $('settingsBtn').classList.toggle('has-dot', isAdmin && n > 0);
+  $('adminReportsBtn').textContent = n ? `Voir les messages signalés (${n})` : 'Voir les messages signalés';
+}
+function onReportCount(n) {
+  if (isAdmin && n > reportCount) toast('🚩 Un message vient d’être signalé (Personnaliser → Messages signalés)');
+  setReportCount(n);
+  if (groupDialog.open && groupDialog.classList.contains('reports-open')) openAdminReports();
+}
+const REASON_LABEL = Object.fromEntries(REPORT_REASONS);
+async function openAdminReports() {
+  let items;
+  try { items = await api.call('adminReports', {}); } catch (err) { toast(friendlyError(err)); return; }
+  const body = [];
+  if (!items.length) body.push(mk('p', 'settings-note', 'Aucun message signalé. 🎉'));
+  else body.push(mk('p', 'settings-note', 'Supprimer efface le message pour tout le monde. Classer garde le message (tu trouves qu’il respecte les règles). Les photos ne sont pas montrées ici.'));
+  for (const it of items) {
+    const card = mk('div', 'report-card');
+    const head = mk('div', 'report-head');
+    head.append(mk('strong', '', it.author), mk('span', 'report-when', new Date(it.at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })));
+    card.append(head);
+    card.append(mk('p', 'report-text', it.text || '(message vide)'));
+    if (it.gone) card.append(mk('p', 'settings-note', 'Ce message est déjà supprimé.'));
+    card.append(mk('p', 'report-why', '🚩 ' + it.reasons.map((r) => REASON_LABEL[r] || r).join(' · ')));
+    for (const n of it.notes) card.append(mk('p', 'report-note', `« ${n} »`));
+    card.append(mk('p', 'settings-note', `Signalé par ${it.by.join(', ')}`));
+    const row = mk('div', 'inline-row');
+    const del = mk('button', 'btn primary small', 'Supprimer le message'); del.type = 'button';
+    const ign = mk('button', 'btn ghost small', 'Classer'); ign.type = 'button';
+    if (it.gone) { del.hidden = true; ign.textContent = 'C’est traité'; }
+    const act = async (action) => {
+      if (action === 'delete' && !confirm(`Supprimer ce message de ${it.author} pour tout le monde ?`)) return;
+      del.disabled = ign.disabled = true;
+      try { await api.call('adminModerate', { msgId: it.msgId, action }); card.remove(); toast(action === 'delete' ? 'Message supprimé ✓' : 'Signalement classé ✓'); }
+      catch (err) { del.disabled = ign.disabled = false; toast(friendlyError(err)); }
+    };
+    del.onclick = () => act('delete');
+    ign.onclick = () => act('ignore');
+    row.append(del, ign);
+    card.append(row);
+    body.push(card);
+  }
+  const close = mk('button', 'btn ghost small', 'Fermer'); close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  openGroupDialog('🚩 Messages signalés', body, [close]);
+  groupDialog.classList.add('reports-open');
+}
+groupDialog.addEventListener('close', () => groupDialog.classList.remove('reports-open'));
+$('adminReportsBtn').addEventListener('click', () => { settings.close(); openAdminReports(); });
 $('adminResetUser').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); adminCreateResetLink(); } });
 $('adminResetCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('adminResetLink').value); toast('Lien copié ✓'); }

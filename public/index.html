@@ -55,6 +55,10 @@
           <input type="password" name="password" required minlength="6" autocomplete="new-password" placeholder="6 caractères minimum">
           <small>Il protège ton compte : sans lui, n'importe qui pourrait écrire à ta place.</small>
         </label>
+        <label class="check-row">
+          <input type="checkbox" name="rules" required>
+          <span>J’accepte <a href="#" id="rulesLink">les règles de Papote</a> : je respecte les autres, pas de harcèlement, pas de photo de quelqu’un sans son accord.</span>
+        </label>
         <button class="btn primary" type="submit">Créer mon compte</button>
       </form>
 
@@ -336,6 +340,9 @@
         <input type="file" id="avatarInput" accept="image/*" hidden>
       </div>
 
+      <h3>Règles</h3>
+      <button class="btn ghost small" type="button" id="rulesBtn">Lire les règles de Papote</button>
+
       <h3>Mon humeur</h3>
       <div class="inline-row">
         <input type="text" id="statusInput" maxlength="40" placeholder="ex. 🎮 en game" autocomplete="off" aria-label="Ton humeur, affichée sous ton pseudo">
@@ -346,6 +353,9 @@
 
       <!-- Seulement pour l'admin de Papote -->
       <div id="adminBox" hidden>
+        <h3>Messages signalés</h3>
+        <button class="btn primary small" type="button" id="adminReportsBtn">Voir les messages signalés</button>
+        <p class="settings-note">Les messages que les autres t’ont signalés. Tu peux les supprimer pour tout le monde.</p>
         <h3>Mot de passe d’un ami</h3>
         <div class="inline-row">
           <input type="text" id="adminResetUser" maxlength="40" placeholder="Pseudo de l’ami" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Pseudo de l’ami qui a oublié son mot de passe">

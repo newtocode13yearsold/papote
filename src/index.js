@@ -135,6 +135,8 @@ class Refuse extends Error {
   constructor(code) { super(code); this.code = code; }
 }
 function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
+// Pourquoi on signale un message
+const REPORT_REASONS = ['harcelement', 'intime', 'menace', 'haine', 'autre'];
 
 // ---------- Notifications "Web Push" (même quand Papote est fermé) ----------
 // Le message est chiffré pour le téléphone/ordi qui le reçoit (RFC 8291), puis envoyé au
@@ -301,6 +303,15 @@ export class Papote extends DurableObject {
     )`);
     s.exec(`CREATE INDEX IF NOT EXISTS scheduled_at ON scheduled(at)`);
     s.exec(`CREATE INDEX IF NOT EXISTS scheduled_uid ON scheduled(uid)`);
+    // Règles de Papote acceptées (date), et messages signalés à l'admin
+    this.addColumn('users', 'rules_at', 'INTEGER');
+    s.exec(`CREATE TABLE IF NOT EXISTS reports (
+      msg_id TEXT NOT NULL, reporter TEXT NOT NULL, chat_id TEXT NOT NULL, author TEXT NOT NULL,
+      reason TEXT NOT NULL, note TEXT NOT NULL DEFAULT '', snapshot TEXT NOT NULL DEFAULT '',
+      at INTEGER NOT NULL, done INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (msg_id, reporter)
+    )`);
+    s.exec(`CREATE INDEX IF NOT EXISTS reports_done ON reports(done, at)`);
   }
 
   addColumn(table, col, def) {
@@ -381,6 +392,18 @@ export class Papote extends DurableObject {
   isAdmin(uid) {
     const u = this.one('SELECT email FROM users WHERE uid = ?', uid);
     return !!u && this.adminEmails().includes(u.email);
+  }
+  adminUids() {
+    const emails = this.adminEmails();
+    if (!emails.length) return [];
+    return this.all(`SELECT uid FROM users WHERE email IN (${emails.map(() => '?').join(',')})`, ...emails).map((r) => r.uid);
+  }
+  // Nombre de messages signalés pas encore traités (pour la pastille de l'admin)
+  pendingReports() {
+    return this.one('SELECT COUNT(DISTINCT msg_id) AS n FROM reports WHERE done = 0')?.n || 0;
+  }
+  sendReportCount() {
+    this.sendTo(this.adminUids(), { t: 'reports', count: this.pendingReports() });
   }
   adminNames() {
     const emails = this.adminEmails();
@@ -687,9 +710,10 @@ export class Papote extends DurableObject {
     return { token: `${body}.${sig}`, maxAge: SESSION_DAYS * 86400 };
   }
 
-  async signup({ email, username, key, ip }) {
+  async signup({ email, username, key, rules, ip }) {
     email = String(email || '').trim().toLowerCase();
     username = String(username || '').trim();
+    if (rules !== true) return { error: 'rules' }; // il faut accepter les règles de Papote
     if (!EMAIL_RE.test(email) || email.length > 254) return { error: 'invalid-email' };
     if (!USERNAME_RE.test(username)) return { error: 'invalid-username' };
     if (!KEY_RE.test(String(key))) return { error: 'invalid' };
@@ -702,8 +726,8 @@ export class Papote extends DurableObject {
     if (this.one('SELECT 1 AS x FROM users WHERE username_lower = ?', username.toLowerCase())) return { error: 'username-taken' };
     const uid = randomId(20);
     this.sql.exec(
-      'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      uid, email, username, username.toLowerCase(), salt, hash, Date.now(),
+      'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at, rules_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+      uid, email, username, username.toLowerCase(), salt, hash, Date.now(), Date.now(),
     );
     this.sendAll({ t: 'person', person: { uid, username, avatar: null } });
     return { uid, username, ...(await this.newSession(uid)) };
@@ -1137,7 +1161,8 @@ export class Papote extends DurableObject {
   }
 
   stateFor(uid) {
-    const u = this.one('SELECT uid, username, email, prefs, avatar, pins, status FROM users WHERE uid = ?', uid);
+    const u = this.one('SELECT uid, username, email, prefs, avatar, pins, status, rules_at FROM users WHERE uid = ?', uid);
+    const admin = this.isAdmin(uid);
     let prefs = null;
     try { prefs = u.prefs ? JSON.parse(u.prefs) : null; } catch {}
     const status = {};
@@ -1159,7 +1184,9 @@ export class Papote extends DurableObject {
       status,
       pushKey: this.vapid?.pub || null,
       gifs: !!this.env.GIPHY_KEY,
-      admin: this.isAdmin(uid),
+      admin,
+      reports: admin ? this.pendingReports() : 0,
+      rulesOk: !!u.rules_at, // false : il faut d'abord accepter les règles
       email: u.email, // mon email (à moi seul) : pour savoir avec quoi je me connecte
     };
   }
@@ -1275,6 +1302,28 @@ export class Papote extends DurableObject {
     const rows = this.all(this.msgSelect('m.id = ?'), id);
     return this.msgPayloads(rows)[0] || null;
   }
+  // Effacer un message pour tout le monde (par son auteur, ou par l'admin après un signalement)
+  wipeMsg(r) {
+    const chatId = r.chat_id;
+    this.sql.exec(
+      `UPDATE messages SET deleted = 1, text = '', gif = NULL, blob_id = NULL, edited_at = NULL,
+       reply_id = NULL, reply_from = NULL, reply_text = NULL, poll = NULL, sticker = NULL, once = 0, fwd = 0, game = NULL WHERE id = ?`, r.id,
+    );
+    this.unstarEverywhere(r.id);
+    this.unpinIf(chatId, r.id);
+    this.sql.exec('DELETE FROM reactions WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM votes WHERE msg_id = ?', r.id);
+    this.sql.exec('DELETE FROM views WHERE msg_id = ?', r.id);
+    this.sql.exec(`UPDATE messages SET reply_text = '🚫 Message supprimé' WHERE reply_id = ? AND chat_id = ?`, r.id, chatId);
+    if (r.blob_id) {
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
+      this.env.BLOBS.getByName(chatId).del(r.blob_id).catch((err) => console.error('blob', err));
+    }
+    this.refreshLast(chatId);
+    this.sendUpdates(chatId, r.id);
+    this.pushChat(chatId);
+  }
+
   // Un message a changé : on renvoie aussi les réponses qui le citent
   sendUpdates(chatId, id) {
     const rows = this.all(this.msgSelect('(m.id = ? OR m.reply_id = ?) AND m.chat_id = ? LIMIT 200'), id, id, chatId);
@@ -1417,23 +1466,75 @@ const OPS = {
     must(r, 'not-found');
     must(r.from_uid === uid);
     if (r.deleted) return;
+    this.wipeMsg(r);
+  },
+
+  // ---------- Signaler un message (harcèlement, photo intime, menace…) ----------
+  report(uid, { chatId, msgId, reason, note }) {
+    must(this.chatRow(chatId) && this.isMember(chatId, uid));
+    must(REPORT_REASONS.includes(reason), 'invalid');
+    const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), String(msgId), chatId);
+    must(r && !r.deleted, 'not-found');
+    must(r.from_uid !== uid);
+    must(this.hit(`report:${uid}`, 30, HOUR), 'too-many');
+    // Ce que l'admin verra : le texte, mais jamais la photo ou le fichier lui-même
+    let snap = r.text || '';
+    if (r.blob_id) snap = `[${r.kind === 'image' ? '📷 Photo' : r.kind === 'voice' ? '🎤 Message vocal' : '📎 Fichier'}] ${snap}`;
+    else if (r.gif) snap = `[GIF] ${snap}`;
+    else if (r.sticker) snap = `[Sticker] ${snap}`;
+    else if (r.poll) snap = `[Sondage] ${snap}`;
     this.sql.exec(
-      `UPDATE messages SET deleted = 1, text = '', gif = NULL, blob_id = NULL, edited_at = NULL,
-       reply_id = NULL, reply_from = NULL, reply_text = NULL, poll = NULL, sticker = NULL, once = 0, fwd = 0, game = NULL WHERE id = ?`, r.id,
+      `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      r.id, uid, chatId, r.from_uid, reason, String(note || '').trim().slice(0, 300), snap.trim().slice(0, 1000), Date.now(),
     );
-    this.unstarEverywhere(r.id);
-    this.unpinIf(chatId, r.id);
-    this.sql.exec('DELETE FROM reactions WHERE msg_id = ?', r.id);
-    this.sql.exec('DELETE FROM votes WHERE msg_id = ?', r.id);
-    this.sql.exec('DELETE FROM views WHERE msg_id = ?', r.id);
-    this.sql.exec(`UPDATE messages SET reply_text = '🚫 Message supprimé' WHERE reply_id = ? AND chat_id = ?`, r.id, chatId);
-    if (r.blob_id) {
-      this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
-      this.env.BLOBS.getByName(chatId).del(r.blob_id).catch((err) => console.error('blob', err));
+    this.sendReportCount();
+    return { admins: this.adminNames().length > 0 };
+  },
+
+  // J'accepte les règles de Papote (comptes créés avant les règles)
+  acceptRules(uid) {
+    this.sql.exec('UPDATE users SET rules_at = ? WHERE uid = ? AND rules_at IS NULL', Date.now(), uid);
+  },
+
+  // L'admin : la liste des messages signalés pas encore traités
+  adminReports(uid) {
+    must(this.isAdmin(uid));
+    // On garde les signalements traités 1 an (preuve en cas de souci), puis on les efface
+    this.sql.exec('DELETE FROM reports WHERE done = 1 AND at < ?', Date.now() - 365 * DAY);
+    const rows = this.all(
+      `SELECT r.*, m.deleted AS gone, a.username AS author_name, p.username AS reporter_name
+       FROM reports r LEFT JOIN messages m ON m.id = r.msg_id
+       LEFT JOIN users a ON a.uid = r.author LEFT JOIN users p ON p.uid = r.reporter
+       WHERE r.done = 0 ORDER BY r.at`,
+    );
+    const byMsg = new Map();
+    for (const r of rows) {
+      let it = byMsg.get(r.msg_id);
+      if (!it) {
+        it = { msgId: r.msg_id, author: r.author_name || '?', text: r.snapshot, gone: r.gone !== 0, at: r.at, reasons: [], notes: [], by: [] };
+        byMsg.set(r.msg_id, it);
+      }
+      it.at = Math.max(it.at, r.at);
+      if (!it.reasons.includes(r.reason)) it.reasons.push(r.reason);
+      if (r.note) it.notes.push(r.note);
+      it.by.push(r.reporter_name || '?');
     }
-    this.refreshLast(chatId);
-    this.sendUpdates(chatId, r.id);
-    this.pushChat(chatId);
+    return [...byMsg.values()].sort((a, b) => b.at - a.at); // les plus récents en haut
+  },
+
+  // L'admin : supprimer le message signalé pour tout le monde, ou classer le signalement
+  adminModerate(uid, { msgId, action }) {
+    must(this.isAdmin(uid));
+    must(action === 'delete' || action === 'ignore', 'invalid');
+    msgId = String(msgId);
+    must(this.one('SELECT 1 AS x FROM reports WHERE msg_id = ? AND done = 0', msgId), 'not-found');
+    if (action === 'delete') {
+      const r = this.one('SELECT * FROM messages WHERE id = ?', msgId);
+      if (r && !r.deleted) this.wipeMsg(r);
+    }
+    this.sql.exec('UPDATE reports SET done = 1 WHERE msg_id = ?', msgId);
+    this.sendReportCount();
   },
 
   // Mode nuit, couleur, fond, taille du texte
@@ -2166,7 +2267,7 @@ async function route(request, env, url) {
   if ((path === '/api/signup' || path === '/api/login') && method === 'POST') {
     const body = await readJson(request);
     const r = path === '/api/signup'
-      ? await main.signup({ email: body.email, username: body.username, key: body.key, ip })
+      ? await main.signup({ email: body.email, username: body.username, key: body.key, rules: body.rules, ip })
       : await main.login({ email: body.email, key: body.key, ip });
     if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : 400);
     return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
