@@ -631,6 +631,11 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .crop-ring { position: absolute; inset: 0; border-radius: 50%; box-shadow: 0 0 0 999px rgba(0, 0, 0, .55); outline: 2px solid rgba(255, 255, 255, .9); pointer-events: none; }
 .crop-zoom-row { display: flex; align-items: center; gap: 10px; width: min(300px, 100%); margin: 0 auto 8px; color: var(--muted); font-weight: 700; }
 .crop-zoom { flex: 1; accent-color: var(--accent); }
+.crop-tools { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: min(300px, 100%); margin: 0 auto 6px; }
+.crop-bg { display: flex; align-items: center; gap: 6px; margin-left: auto; color: var(--muted); font-size: 13px; font-weight: 700; }
+.crop-swatch { width: 24px; height: 24px; border-radius: 50%; border: 2px solid var(--line, rgba(127, 127, 127, .4)); padding: 0; cursor: pointer; background: linear-gradient(135deg, #8a7cff, #3fc1c9); filter: none; }
+.crop-swatch[data-fill="blur"] { background: radial-gradient(circle at 35% 35%, #d8d2ff, #6d4aff 60%, #2b1f66); }
+.crop-swatch.on { outline: 2px solid var(--accent); outline-offset: 2px; }
 
 /* ---------- Conversations épinglées, "écrit…" ---------- */
 .pin-btn[aria-pressed="true"] { color: var(--accent-text); background: var(--accent-soft); }

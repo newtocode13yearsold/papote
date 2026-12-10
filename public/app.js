@@ -62,7 +62,9 @@ function avatarUrl(uid) {
 function paintAvatar(el, name, uid = null) {
   const url = avatarUrl(uid);
   el.textContent = url ? '' : (name || '?').charAt(0);
-  el.style.background = colorFor(name);
+  // backgroundColor et pas background : le raccourci écraserait le « cover / center » du CSS
+  // et on ne verrait plus qu'un coin de la photo
+  el.style.backgroundColor = colorFor(name);
   el.style.backgroundImage = url ? `url("${url}")` : '';
   el.classList.toggle('photo', !!url);
 }
@@ -2502,39 +2504,88 @@ $('avatarInput').addEventListener('change', async (e) => {
 
 // Recadrer la photo de profil : on la déplace et on zoome, le rond montre ce que les autres verront
 function openAvatarCrop(bmp) {
-  const W = bmp.width, H = bmp.height, short = Math.min(W, H);
-  let zoom = 1, cx = W / 2, cy = H / 2; // zoom 1 = la photo remplit tout le carré
+  const W = bmp.width, H = bmp.height, short = Math.min(W, H), long = Math.max(W, H);
+  // zoom 1 = la photo remplit tout le carré ; en dessous on dézoome et on voit le fond autour
+  const ZMIN = Math.min(1, short / long) * 0.5, ZMAX = 6;
+  let zoom = 1, cx = W / 2, cy = H / 2;
+  let fill = 'blur'; // ce qu'on met autour de la photo quand on dézoome
   const stage = mk('div', 'crop-stage');
   const canvas = mk('canvas');
   const ring = mk('div', 'crop-ring');
   stage.append(canvas, ring);
+  // La barre de zoom va en échelle « log » : autant de place pour dézoomer que pour zoomer
   const slider = mk('input', 'crop-zoom');
-  Object.assign(slider, { type: 'range', min: '1', max: '5', step: '0.01', value: '1' });
+  Object.assign(slider, { type: 'range', min: String(Math.log(ZMIN)), max: String(Math.log(ZMAX)), step: '0.001', value: '0' });
   slider.setAttribute('aria-label', 'Zoom');
   const zoomRow = mk('div', 'crop-zoom-row');
   zoomRow.append(mk('span', '', '−'), slider, mk('span', '', '+'));
-  const note = mk('p', 'settings-note', 'Fais glisser la photo pour la placer dans le rond. Zoome avec la barre, la molette ou deux doigts.');
+
+  // Boutons rapides : toute la photo / remplir le rond, et la couleur du fond
+  const tools = mk('div', 'crop-tools');
+  const fitBtn = mk('button', 'btn ghost small', 'Toute la photo');
+  fitBtn.type = 'button';
+  const fillBtn = mk('button', 'btn ghost small', 'Remplir');
+  fillBtn.type = 'button';
+  const bgRow = mk('div', 'crop-bg');
+  bgRow.append(mk('span', '', 'Fond :'));
+  const swatches = [['blur', 'Flou'], ['#ffffff', 'Blanc'], ['#000000', 'Noir']].map(([v, label]) => {
+    const b = mk('button', 'crop-swatch');
+    b.type = 'button';
+    b.title = label;
+    b.setAttribute('aria-label', 'Fond ' + label.toLowerCase());
+    b.dataset.fill = v;
+    if (v !== 'blur') b.style.background = v;
+    b.onclick = () => { fill = v; paintSwatches(); draw(); };
+    bgRow.append(b);
+    return b;
+  });
+  const paintSwatches = () => swatches.forEach((b) => b.classList.toggle('on', b.dataset.fill === fill));
+  paintSwatches();
+  tools.append(fitBtn, fillBtn, bgRow);
+  const note = mk('p', 'settings-note', 'Fais glisser la photo pour la placer dans le rond. Zoome ou dézoome avec la barre, la molette ou deux doigts. Ce qui est dans le rond est exactement ce que les autres verront.');
 
   const side = () => short / zoom; // taille du carré gardé, en pixels de la photo
+  // Si le carré est plus petit que la photo, il reste dedans ; s'il est plus grand, c'est la photo qui reste dans le carré
   const clamp = () => {
     const h = side() / 2;
-    cx = Math.min(W - h, Math.max(h, cx));
-    cy = Math.min(H - h, Math.max(h, cy));
+    cx = Math.min(Math.max(h, W - h), Math.max(Math.min(h, W - h), cx));
+    cy = Math.min(Math.max(h, H - h), Math.max(Math.min(h, H - h), cy));
+  };
+  // Un seul dessin pour l'aperçu et pour la photo envoyée : les deux sont forcément pareils
+  const paint = (ctx, size) => {
+    const s = side(), k = size / s;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    if (fill === 'blur') {
+      // La photo agrandie et floutée derrière
+      const c = size / short;
+      ctx.fillStyle = '#000';
+      ctx.fillRect(0, 0, size, size);
+      ctx.filter = `blur(${Math.round(size / 18)}px) brightness(0.85)`;
+      ctx.drawImage(bmp, (size - W * c) / 2, (size - H * c) / 2, W * c, H * c);
+      ctx.filter = 'none';
+    } else {
+      ctx.fillStyle = fill;
+      ctx.fillRect(0, 0, size, size);
+    }
+    ctx.setTransform(k, 0, 0, k, -(cx - s / 2) * k, -(cy - s / 2) * k);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(bmp, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
   };
   const draw = () => {
     const px = stage.clientWidth || 280;
     const dpr = window.devicePixelRatio || 1;
     if (canvas.width !== Math.round(px * dpr)) canvas.width = canvas.height = Math.round(px * dpr);
-    const ctx = canvas.getContext('2d');
-    const s = side();
-    ctx.drawImage(bmp, cx - s / 2, cy - s / 2, s, s, 0, 0, canvas.width, canvas.height);
+    paint(canvas.getContext('2d'), canvas.width);
   };
   const setZoom = (z) => {
-    zoom = Math.min(5, Math.max(1, z));
-    slider.value = String(zoom);
+    zoom = Math.min(ZMAX, Math.max(ZMIN, z));
+    slider.value = String(Math.log(zoom));
     clamp(); draw();
   };
-  slider.addEventListener('input', () => setZoom(+slider.value));
+  slider.addEventListener('input', () => setZoom(Math.exp(+slider.value)));
+  fitBtn.onclick = () => { cx = W / 2; cy = H / 2; setZoom(short / long); };
+  fillBtn.onclick = () => setZoom(1);
   stage.addEventListener('wheel', (ev) => { ev.preventDefault(); setZoom(zoom * Math.exp(-ev.deltaY * 0.0015)); }, { passive: false });
 
   // Glisser avec un doigt / la souris, pincer avec deux doigts
@@ -2574,18 +2625,14 @@ function openAvatarCrop(bmp) {
     ok.disabled = cancel.disabled = true;
     ok.textContent = 'Envoi…';
     const out = document.createElement('canvas');
-    out.width = out.height = 320;
-    const ctx = out.getContext('2d');
-    ctx.fillStyle = '#fff';
-    ctx.fillRect(0, 0, 320, 320);
-    const s = side();
-    ctx.drawImage(bmp, cx - s / 2, cy - s / 2, s, s, 0, 0, 320, 320);
+    out.width = out.height = 400;
+    paint(out.getContext('2d'), 400);
     const done = await uploadAvatarCanvas(out);
     if (done) groupDialog.close();
     else { ok.disabled = cancel.disabled = false; ok.textContent = 'Valider'; }
   };
 
-  openGroupDialog('Placer ta photo', [stage, zoomRow, note], [cancel, ok]);
+  openGroupDialog('Placer ta photo', [stage, zoomRow, tools, note], [cancel, ok]);
   requestAnimationFrame(draw);
 }
 
