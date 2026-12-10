@@ -481,6 +481,8 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .head-actions { display: flex; gap: 2px; }
 .theme-toggle .sun, :root[data-mode="dark"] .theme-toggle .moon { display: none; }
 :root[data-mode="dark"] .theme-toggle .sun { display: block; }
+.notif-toggle .bell-off, .notif-toggle.is-off .bell-on { display: none; }
+.notif-toggle.is-off .bell-off { display: block; }
 .theme-fab {
   position: fixed; top: 16px; right: 16px; background: var(--panel);
   border: 1px solid var(--line); box-shadow: var(--shadow); color: var(--text);

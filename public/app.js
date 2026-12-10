@@ -399,6 +399,7 @@ function onServer(ev) {
     case 'pins': pins = ev.pins || []; renderLists(); paintPinBtn(); break;
     case 'msgGone': onMsgGone(ev.chatId, ev.id); break;
     case 'muted': muted = ev.muted || []; renderLists(); paintChatFlags(); break;
+    case 'notif': applyNotifPref(ev.off ? 'off' : 'on'); break;
     case 'blocks': blocks = ev.blocks || []; renderLists(); refreshOpenChat(); break;
     case 'walls': walls = ev.walls || {}; applyChatWall(); break;
     case 'stickers': stickers = ev.stickers || []; renderStickers(); break;
@@ -442,6 +443,16 @@ function onReady(s) {
   avatars = new Map(people.filter((p) => p.avatar).map((p) => [p.uid, p.avatar]));
   pins = s.pins || [];
   pushKey = s.pushKey || null;
+  // Notifications coupées : le choix est gardé dans le compte (le même sur l'ordi et le téléphone).
+  // Avant, il n'était gardé que sur l'appareil : on l'envoie une fois au compte.
+  let wasOffHere = false;
+  try { wasOffHere = !localStorage.getItem('papote_notif_v2') && localStorage.getItem('papote_notif') === 'off'; localStorage.setItem('papote_notif_v2', '1'); } catch {}
+  if (wasOffHere && !s.notifOff) api.call('notif', { off: true }).catch(() => {});
+  else {
+    saveNotifPref(s.notifOff ? 'off' : 'on');
+    refreshNotifUI();
+    if (s.notifOff) disablePush(); // coupées depuis un autre appareil
+  }
   gifsEnabled = !!s.gifs;
   $('adminBox').hidden = !s.admin;
   isAdmin = !!s.admin;
@@ -2902,12 +2913,24 @@ if ('serviceWorker' in navigator) {
   navigator.serviceWorker.onmessage = (e) => { if (e.data?.openChat && me) openChat(e.data.openChat); };
 }
 
+// Le choix est gardé dans le compte (même réglage sur tous les appareils, téléphone compris).
+// Une copie reste sur l'appareil, pour le connaître dès l'ouverture.
 function notifPref() { try { return localStorage.getItem('papote_notif') || 'on'; } catch { return 'on'; } }
-function setNotifPref(v) {
-  try { localStorage.setItem('papote_notif', v); } catch {}
+function saveNotifPref(v) { try { localStorage.setItem('papote_notif', v); } catch {} }
+// Le réglage a changé (ici ou sur un autre appareil)
+function applyNotifPref(v) {
+  saveNotifPref(v);
   refreshNotifUI();
   if (v === 'off') disablePush();
   else ensurePush();
+}
+function setNotifPref(v) {
+  if (v === notifPref()) return;
+  applyNotifPref(v);
+  api.call('notif', { off: v === 'off' }).catch((err) => {
+    console.error('notif', err);
+    toast('Pas réussi à enregistrer ton choix. Réessaie.');
+  });
 }
 
 // ---------- Notifications push (même quand Papote est fermé) ----------
@@ -2959,12 +2982,18 @@ function refreshNotifUI() {
   const pref = notifPref();
   $('notifBanner').hidden = !(perm === 'default' && pref === 'on' && !bannerDismissed());
   document.querySelectorAll('#notifChoice [data-notif]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.notif === pref)));
+  const bell = $('notifToggle');
+  const label = pref === 'off' ? 'Remettre les notifications' : 'Couper les notifications';
+  bell.classList.toggle('is-off', pref === 'off');
+  bell.setAttribute('aria-pressed', String(pref === 'off'));
+  bell.title = label;
+  bell.setAttribute('aria-label', label);
   let note = canPush
     ? (/iphone|ipad|ipod/i.test(navigator.userAgent) && !matchMedia('(display-mode: standalone)').matches && navigator.standalone !== true
       ? 'Tu es prévenu quand un ami t’écrit, tant que Papote est ouvert. Sur iPhone, installe Papote (écran d’accueil) pour être prévenu même appli fermée.'
       : 'Tu es prévenu quand un ami t’écrit, même quand Papote est fermé.')
     : 'Tu es prévenu quand un ami t’écrit, tant que Papote est ouvert dans un onglet (même caché).';
-  if (pref === 'off') note = 'Plus de son ni de notification. Les nouveaux messages restent marqués d’un point.';
+  if (pref === 'off') note = 'Plus de son ni de notification, sur tous tes appareils (téléphone compris). Les nouveaux messages restent marqués d’un point.';
   else if (perm === 'unsupported') note = 'Ton navigateur ne sait pas afficher de notifications : tu auras un son et un message en bas de l’écran.';
   else if (perm === 'denied') note = 'Ton navigateur bloque les notifications de ce site : autorise-les avec le cadenas à côté de l’adresse.';
   else if (perm === 'default') note = 'Ton navigateur va te demander l’autorisation.';
@@ -2982,6 +3011,13 @@ $('notifEnable').addEventListener('click', askNotifPermission);
 $('notifDismiss').addEventListener('click', () => {
   try { localStorage.setItem('papote_notif_banner', 'no'); } catch {}
   refreshNotifUI();
+});
+$('notifToggle').addEventListener('click', () => {
+  const off = notifPref() !== 'off';
+  setNotifPref(off ? 'off' : 'on');
+  if (off) toast('Notifications coupées 🔕 (sur tous tes appareils)');
+  else if (canNotify && Notification.permission === 'default') askNotifPermission();
+  else toast('Notifications remises 🔔');
 });
 document.querySelectorAll('#notifChoice [data-notif]').forEach((b) => b.addEventListener('click', () => {
   setNotifPref(b.dataset.notif);
@@ -3015,6 +3051,7 @@ function playDing() {
 }
 
 async function showNotif(title, body, chatId) {
+  if (notifPref() === 'off') return; // notifications coupées
   const focused = document.visibilityState === 'visible' && document.hasFocus();
   // Onglet caché avec le push : le serveur envoie déjà la notification (pas de doublon)
   if (!focused && document.visibilityState !== 'visible' && pushOn) return;

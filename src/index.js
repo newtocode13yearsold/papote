@@ -268,6 +268,8 @@ export class Papote extends DurableObject {
     this.addColumn('users', 'status', 'TEXT');
     this.addColumn('users', 'muted', 'TEXT');
     this.addColumn('users', 'walls', 'TEXT');
+    // 1 : la personne a coupé les notifications (sur tous ses appareils)
+    this.addColumn('users', 'notif_off', 'INTEGER NOT NULL DEFAULT 0');
     // Sondages, messages éphémères, photos à voir une fois, messages transférés, stickers
     this.addColumn('messages', 'poll', 'TEXT');
     this.addColumn('messages', 'expires_at', 'INTEGER');
@@ -365,7 +367,11 @@ export class Papote extends DurableObject {
 
   // Prévient par notification push ceux qui n'ont pas Papote sous les yeux
   notify(uids, data) {
-    const away = [...new Set(uids)].filter((u) => !this.hasVisibleTab(u));
+    let away = [...new Set(uids)].filter((u) => !this.hasVisibleTab(u));
+    if (!away.length) return;
+    // Ceux qui ont coupé les notifications ne reçoivent rien (téléphone compris)
+    const off = new Set(this.all(`SELECT uid FROM users WHERE notif_off = 1 AND uid IN (${away.map(() => '?').join(',')})`, ...away).map((r) => r.uid));
+    away = away.filter((u) => !off.has(u));
     if (!away.length) return;
     const subs = this.all(`SELECT * FROM push_subs WHERE uid IN (${away.map(() => '?').join(',')})`, ...away);
     for (const s of subs) this.sendPush(s, data).catch((err) => console.error('push', err));
@@ -1261,7 +1267,7 @@ export class Papote extends DurableObject {
   }
 
   stateFor(uid) {
-    const u = this.one('SELECT uid, username, email, prefs, avatar, pins, status, rules_at FROM users WHERE uid = ?', uid);
+    const u = this.one('SELECT uid, username, email, prefs, avatar, pins, status, rules_at, notif_off FROM users WHERE uid = ?', uid);
     const admin = this.isAdmin(uid);
     let prefs = null;
     try { prefs = u.prefs ? JSON.parse(u.prefs) : null; } catch {}
@@ -1283,6 +1289,7 @@ export class Papote extends DurableObject {
       people: this.all('SELECT uid, username, avatar, status FROM users WHERE uid != ? AND banned_at IS NULL ORDER BY username_lower LIMIT 2000', uid),
       status,
       pushKey: this.vapid?.pub || null,
+      notifOff: !!u.notif_off, // notifications coupées (pour tout le compte)
       gifs: !!this.env.GIPHY_KEY,
       admin,
       reports: admin ? this.pendingReports() : 0,
@@ -2007,6 +2014,14 @@ const OPS = {
     this.sql.exec('UPDATE users SET status = ? WHERE uid = ?', status || null, uid);
     this.sendPerson(uid);
     return { status };
+  },
+
+  // Couper / remettre toutes les notifications (sur tous mes appareils)
+  notif(uid, { off }) {
+    must(typeof off === 'boolean', 'invalid');
+    this.sql.exec('UPDATE users SET notif_off = ? WHERE uid = ?', off ? 1 : 0, uid);
+    this.sendTo([uid], { t: 'notif', off });
+    return { off };
   },
 
   // Conversation en silencieux (plus de notifications, sauf si on me mentionne)
