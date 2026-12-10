@@ -1754,8 +1754,8 @@ const OPS = {
     title = typeof title === 'string' ? title.trim().replace(/\s+/g, ' ') : '';
     must(title.length >= 1 && title.length <= 40, 'invalid');
     must(Array.isArray(members) && members.every((m) => typeof m === 'string'), 'invalid');
+    // Tout le monde peut créer un groupe, même avec 0 ou 1 ami : on ajoute les autres plus tard
     const list = [...new Set(members)].filter((m) => m !== uid);
-    must(list.length >= 2, 'too-few');
     must(list.length + 1 <= GROUP_MAX, 'too-many-members');
     must(list.every((m) => this.areFriends(uid, m)), 'not-friends');
     const id = 'g_' + randomId(20);

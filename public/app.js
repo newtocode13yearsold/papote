@@ -727,7 +727,7 @@ function renderLists() {
     } else {
       prev.textContent = c.lastText
         ? who + c.lastText
-        : group ? `Groupe · ${c.members.length} membres` : 'Dis bonjour !';
+        : group ? `Groupe · ${c.members.length} membre${c.members.length > 1 ? 's' : ''}` : 'Dis bonjour !';
     }
     info.append(name, prev);
     li.append(av, info);
@@ -2662,19 +2662,17 @@ function openNewGroup() {
   const picker = friendPicker();
   const msg = mk('p', 'msg');
   const body = [mk('h3', '', 'Nom du groupe'), nameInput, mk('h3', '', 'Qui ajouter ?')];
-  if (picker.count >= 2) body.push(mk('p', 'settings-note', 'Choisis au moins 2 amis.'), picker.el);
-  else body.push(mk('p', 'settings-note', 'Il te faut au moins 2 amis pour créer un groupe. Ajoute-les d’abord dans « Tout le monde ».'));
+  if (picker.count) body.push(mk('p', 'settings-note', 'Coche les amis à ajouter. Tu pourras en ajouter d’autres plus tard.'), picker.el);
+  else body.push(mk('p', 'settings-note', 'Tu n’as pas encore d’amis à ajouter : crée le groupe quand même, et ajoute-les plus tard (ajoute-les d’abord dans « Tout le monde »).'));
   body.push(msg);
 
   const cancel = mk('button', 'btn ghost small', 'Annuler'); cancel.type = 'button';
   cancel.onclick = () => groupDialog.close();
   const create = mk('button', 'btn primary small', 'Créer le groupe'); create.type = 'button';
-  create.disabled = picker.count < 2;
   create.onclick = async () => {
     const title = nameInput.value.trim().replace(/\s+/g, ' ');
     const uids = picker.selected();
     if (!title) { setMsg(msg, 'Donne un nom au groupe.'); nameInput.focus(); return; }
-    if (uids.length < 2) { setMsg(msg, 'Choisis au moins 2 amis.'); return; }
     if (uids.length + 1 > GROUP_MAX) { setMsg(msg, `${GROUP_MAX} personnes maximum dans un groupe.`); return; }
     create.disabled = true;
     setMsg(msg, '');
@@ -2880,7 +2878,7 @@ function paintChatStatus() {
     // Groupe : la liste des membres (et combien d'amis sont en ligne)
     const others = c.members.filter((u) => u !== me.uid).map(userName).sort((a, b) => a.localeCompare(b, 'fr'));
     const online = c.members.filter((u) => u !== me.uid && isOnline(u)).length;
-    el.textContent = (others.length ? others.join(', ') + ' et toi' : 'Il ne reste que toi')
+    el.textContent = (others.length ? others.join(', ') + ' et toi' : 'Juste toi')
       + (online ? ` · ${online} en ligne` : '');
     el.classList.remove('online');
     $('chatAvatar').classList.remove('online');
