@@ -222,6 +222,12 @@ export const api = {
     if (!r.ok) throw new ApiError(data.error || 'server');
     return data.gifs || [];
   },
+  // Supprimer mon compte pour toujours (il faut l'email et le mot de passe du compte)
+  async deleteAccount(email, password) {
+    const r = await post('/api/delete-account', { email, key: await passwordKey(email, password) });
+    stop();
+    return r;
+  },
   async logout() {
     stop();
     try { await post('/api/logout', {}); } catch {}

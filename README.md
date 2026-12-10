@@ -32,6 +32,10 @@ Et aussi :
 - **Supprimer un compte pour toujours** : l'admin peut aussi effacer un compte (il faut retaper le pseudo
   pour confirmer). Son compte, ses conversations seul à seul et ses messages dans les groupes disparaissent ;
   les signalements et les preuves restent.
+- **Supprimer son propre compte** : chacun peut effacer son compte (*Personnaliser → Mon compte*), en redonnant
+  son email et son mot de passe (pour qu'un ami qui emprunte le téléphone ne puisse pas le faire).
+  Même effacement que par l'admin : compte, conversations seul à seul, messages dans les groupes, photo, stickers.
+  Les signalements et les preuves restent.
 - **Contexte des signalements** : avec le message signalé, l'admin voit les 10 messages d'avant et les 5
   d'après (texte seulement). L'admin ne peut jamais lire une conversation qu'on ne lui a pas signalée
   (le secret des correspondances l'interdit).

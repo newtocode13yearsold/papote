@@ -410,6 +410,7 @@ function onServer(ev) {
     case 'reports': onReportCount(ev.count || 0); break;
     case 'offline': setOffline(true); break;
     case 'loggedOut':
+      if (deletingMe) break; // c'est moi qui supprime mon compte : openDeleteMe() s'occupe de la suite
       cleanup();
       show('authScreen');
       goToLogin(ev.deleted ? '' : lastEmail(), ev.banned ? friendlyError({ code: 'banned' })
@@ -3342,6 +3343,60 @@ groupDialog.addEventListener('cancel', (e) => { if (groupDialog.classList.contai
 groupDialog.addEventListener('close', () => groupDialog.classList.remove('must-accept'));
 $('rulesLink').addEventListener('click', (e) => { e.preventDefault(); openRules(); });
 $('rulesBtn').addEventListener('click', () => { settings.close(); openRules(); });
+
+// ---------- Supprimer mon compte (pour toujours) ----------
+// Il faut redonner son email et son mot de passe : un ami qui emprunte le téléphone ne peut pas le faire.
+let deletingMe = false; // le serveur va couper la connexion : ce n'est pas l'admin qui a supprimé le compte
+function openDeleteMe() {
+  const email = document.createElement('input');
+  email.type = 'email'; email.autocomplete = 'username'; email.value = lastEmail();
+  email.setAttribute('aria-label', 'L’email de ton compte');
+  const pw = document.createElement('input');
+  pw.type = 'password'; pw.autocomplete = 'current-password';
+  pw.setAttribute('aria-label', 'Ton mot de passe');
+  const msg = mk('p', 'msg');
+  const body = [
+    mk('p', 'settings-note', 'Ton compte sera effacé POUR TOUJOURS. On ne pourra pas revenir en arrière.'),
+    mk('p', 'settings-note', '• Ton pseudo, ta photo, tes stickers et tes réglages disparaissent.\n'
+      + '• Tes conversations seul à seul sont effacées, aussi pour tes amis.\n'
+      + '• Tes messages dans les groupes sont effacés.'),
+    mk('p', 'settings-note', 'Les messages que quelqu’un a signalés à l’admin sont gardés (1 an pour les photos), au cas où la police en aurait besoin.'),
+    mk('h3', '', 'Email du compte'), email,
+    mk('h3', '', 'Mot de passe'), pw,
+    msg,
+  ];
+  body[1].style.whiteSpace = 'pre-line';
+  const cancel = mk('button', 'btn ghost small', 'Annuler'); cancel.type = 'button';
+  cancel.onclick = () => groupDialog.close();
+  const go = mk('button', 'btn primary small danger', 'Supprimer pour toujours'); go.type = 'button';
+  go.onclick = async () => {
+    msg.textContent = '';
+    if (!email.value.includes('@')) { msg.textContent = 'Écris l’email de ton compte.'; return email.focus(); }
+    if (!pw.value) { msg.textContent = 'Écris ton mot de passe.'; return pw.focus(); }
+    if (!confirm('Dernière question : supprimer ton compte Papote pour toujours ?')) return;
+    go.disabled = true; cancel.disabled = true;
+    deletingMe = true;
+    try {
+      await api.deleteAccount(email.value.trim(), pw.value);
+    } catch (err) {
+      deletingMe = false;
+      go.disabled = false; cancel.disabled = false;
+      msg.textContent = err.code === 'bad-credentials' ? 'Email ou mot de passe incorrect : rien n’a été supprimé.' : friendlyError(err);
+      return;
+    }
+    groupDialog.close();
+    try { localStorage.removeItem('papote_last_email'); } catch {}
+    await disablePush(true).catch(() => {});
+    cleanup();
+    show('authScreen');
+    goToLogin('', 'Ton compte a été supprimé. Au revoir 👋');
+    deletingMe = false;
+  };
+  pw.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+  openGroupDialog('Supprimer mon compte', body, [cancel, go]);
+  email.value ? pw.focus() : email.focus();
+}
+$('deleteMeBtn').addEventListener('click', () => { settings.close(); openDeleteMe(); });
 
 // ---------- Signaler un message ----------
 const REPORT_REASONS = [

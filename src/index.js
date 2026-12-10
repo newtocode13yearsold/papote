@@ -461,6 +461,21 @@ export class Papote extends DurableObject {
       ...stickers.map((id) => store('stickers').del(id)),
     ]).catch((err) => console.error('delete account', err));
   }
+  // Supprimer MON compte (droit à l'effacement) : il faut redonner son email et son mot de passe,
+  // pour qu'un ami qui emprunte le téléphone ne puisse pas le faire à ta place.
+  async deleteSelf(uid, { email, key }) {
+    email = String(email || '').trim().toLowerCase();
+    if (!this.hit(`delete-self:${uid}`, 5, 15 * MIN)) return { error: 'too-many' };
+    if (!KEY_RE.test(String(key))) return { error: 'bad-credentials' };
+    const u = this.one('SELECT uid, username, email, pw_salt, pw_hash FROM users WHERE uid = ? AND banned_at IS NULL', uid);
+    if (!u) return { error: 'logged-out' };
+    const hash = await pwHash(u.pw_salt, key);
+    // Pendant le hachage, le mot de passe a pu changer : on relit le compte juste après
+    const now = this.one('SELECT pw_hash FROM users WHERE uid = ?', uid);
+    if (!now || u.email !== email || !sameString(hash, now.pw_hash)) return { error: 'bad-credentials' };
+    await this.deleteAccount(u);
+    return { ok: true };
+  }
   bannedList() {
     return this.all('SELECT uid, username, banned_at AS at FROM users WHERE banned_at IS NOT NULL ORDER BY banned_at DESC LIMIT 200');
   }
@@ -2551,6 +2566,16 @@ async function route(request, env, url) {
     const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     return json({ iceServers: await turnServers(env) }, 200, { 'Cache-Control': 'private, no-store' });
+  }
+
+  // Supprimer mon compte pour toujours (avec mon email et mon mot de passe)
+  if (path === '/api/delete-account' && method === 'POST') {
+    const s = await liveSession(request, env);
+    if (!s) return json({ error: 'logged-out' }, 401);
+    const body = await readJson(request);
+    const r = await main.deleteSelf(s.uid, { email: body.email, key: body.key });
+    if (r.error) return json({ error: r.error }, r.error === 'too-many' ? 429 : r.error === 'logged-out' ? 401 : 400);
+    return json({ ok: true }, 200, { 'Set-Cookie': cookieHeader(url, '', 0) });
   }
 
   if (path === '/api/logout' && method === 'POST') {
