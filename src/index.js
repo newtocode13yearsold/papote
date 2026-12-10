@@ -1693,6 +1693,37 @@ const OPS = {
     await this.deleteAccount(u);
     return { username: u.username, list: this.bannedList() };
   },
+  // L'admin : le tableau de bord (chiffres + tous les comptes). Jamais les messages ni les emails.
+  adminOverview(uid) {
+    must(this.isAdmin(uid));
+    const now = Date.now();
+    const admins = this.adminEmails();
+    const users = this.all(
+      `SELECT u.uid, u.username, u.email, u.created_at, u.last_seen, u.banned_at,
+       (SELECT COUNT(DISTINCT r.msg_id) FROM reports r WHERE r.author = u.uid) AS reported,
+       (SELECT COUNT(*) FROM members m WHERE m.uid = u.uid) AS chats
+       FROM users u ORDER BY u.username_lower`,
+    ).map((u) => ({
+      uid: u.uid, username: u.username, createdAt: u.created_at, lastSeen: u.last_seen,
+      online: !u.banned_at && this.isOnline(u.uid), banned: !!u.banned_at, bannedAt: u.banned_at,
+      admin: admins.includes(u.email), me: u.uid === uid, reported: u.reported, chats: u.chats,
+    }));
+    const count = (sql, ...a) => this.one(sql, ...a)?.n || 0;
+    return {
+      users,
+      stats: {
+        users: users.filter((u) => !u.banned).length,
+        online: users.filter((u) => u.online).length,
+        activeToday: users.filter((u) => !u.banned && (u.online || u.lastSeen > now - DAY)).length,
+        newWeek: users.filter((u) => u.createdAt > now - 7 * DAY).length,
+        banned: users.filter((u) => u.banned).length,
+        messagesToday: count('SELECT COUNT(*) AS n FROM messages WHERE at > ?', now - DAY),
+        groups: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 1'),
+        reports: this.pendingReports(),
+        reportsDone: count('SELECT COUNT(DISTINCT msg_id) AS n FROM reports WHERE done = 1'),
+      },
+    };
+  },
   adminBanned(uid) {
     must(this.isAdmin(uid));
     return this.bannedList();

@@ -1068,3 +1068,15 @@ input[readonly] { opacity: .75; }
 .report-line.reported { background: color-mix(in srgb, var(--danger) 16%, transparent); outline: 1px solid var(--danger); }
 .report-card .inline-row { flex-wrap: wrap; }
 .report-context { position: relative; }
+/* Lien vers le tableau de bord (admin seulement) */
+.admin-bar {
+  display: flex; align-items: center; gap: 10px; margin: 14px 16px 0; padding: 10px 12px; border-radius: 12px;
+  background: var(--accent-soft); color: var(--accent-text); text-decoration: none; font-weight: 700; font-size: 14px;
+}
+.admin-bar:hover { filter: brightness(1.04); }
+.admin-bar span { flex: 1; }
+.admin-bar svg { width: 18px; height: 18px; flex: none; }
+.admin-bar .admin-bar-go { opacity: .7; }
+.admin-bar.hot { background: color-mix(in srgb, var(--danger) 14%, var(--panel)); color: var(--danger); }
+.admin-bar-count { padding: 2px 8px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 12px; }
+.btn.admin-open { width: 100%; text-decoration: none; display: flex; justify-content: center; }

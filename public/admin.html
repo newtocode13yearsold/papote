@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Papote — tableau de bord admin</title>
+  <meta name="robots" content="noindex">
+  <meta name="theme-color" content="#6d4aff">
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='16' fill='%236d4aff'/><path d='M32 12l16 6v12c0 10-7 18-16 22-9-4-16-12-16-22V18z' fill='white'/></svg>">
+  <script src="theme-boot.js"></script>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="admin.css">
+</head>
+<body class="admin-page">
+  <!-- Chargement / pas le droit -->
+  <div id="gate" class="screen center">
+    <div class="spinner" id="gateSpin" aria-label="Chargement"></div>
+    <div class="card gate-card" id="gateMsg" hidden>
+      <div class="gate-icon" aria-hidden="true">🔒</div>
+      <h1 id="gateTitle">Réservé à l’admin</h1>
+      <p id="gateText">Cette page est seulement pour l’admin de Papote.</p>
+      <a class="btn primary" href="/">Retour à Papote</a>
+    </div>
+  </div>
+
+  <div id="app" class="adm" hidden>
+    <!-- Menu -->
+    <nav class="adm-nav" aria-label="Menu admin">
+      <div class="adm-brand">
+        <span class="adm-logo" aria-hidden="true">
+          <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/></svg>
+        </span>
+        <div>
+          <strong>Papote</strong>
+          <small>Tableau de bord admin</small>
+        </div>
+      </div>
+      <div class="adm-tabs" role="tablist">
+        <button class="adm-tab" type="button" role="tab" data-tab="home">
+          <svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
+          <span>Accueil</span>
+        </button>
+        <button class="adm-tab" type="button" role="tab" data-tab="reports">
+          <svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>
+          <span>Signalements</span>
+          <b class="adm-count" id="navReports" hidden>0</b>
+        </button>
+        <button class="adm-tab" type="button" role="tab" data-tab="users">
+          <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/></svg>
+          <span>Comptes</span>
+        </button>
+        <button class="adm-tab" type="button" role="tab" data-tab="help">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5h.01"/></svg>
+          <span>Cas grave</span>
+        </button>
+      </div>
+      <div class="adm-nav-foot">
+        <a class="btn ghost small" href="/">
+          <svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg>
+          Retour à Papote
+        </a>
+        <button class="icon-btn theme-toggle" id="themeBtn" type="button" title="Mode nuit / jour" aria-label="Basculer le mode nuit">
+          <svg class="moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>
+          <svg class="sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>
+        </button>
+      </div>
+    </nav>
+
+    <main class="adm-main">
+      <p class="adm-offline" id="offline" hidden>Connexion perdue… on se reconnecte.</p>
+
+      <!-- Accueil -->
+      <section class="adm-view" id="view-home" hidden>
+        <header class="adm-head">
+          <div>
+            <h1 id="hello">Salut 👋</h1>
+            <p class="adm-sub">Voici ce qui se passe sur Papote.</p>
+          </div>
+        </header>
+        <div class="adm-todo" id="todo"></div>
+        <div class="adm-stats" id="stats"></div>
+        <div class="adm-cols">
+          <div class="adm-panel">
+            <h2>Nouveaux comptes</h2>
+            <ul class="adm-mini" id="newUsers"></ul>
+          </div>
+          <div class="adm-panel">
+            <h2>En ligne maintenant</h2>
+            <ul class="adm-mini" id="onlineUsers"></ul>
+          </div>
+        </div>
+      </section>
+
+      <!-- Signalements -->
+      <section class="adm-view" id="view-reports" hidden>
+        <header class="adm-head">
+          <div>
+            <h1>Signalements</h1>
+            <p class="adm-sub">Les messages que quelqu’un t’a montrés. Tu vois aussi les messages juste avant et juste après (le texte seulement, jamais les photos).</p>
+          </div>
+        </header>
+        <div id="reportList" class="adm-reports"></div>
+      </section>
+
+      <!-- Comptes -->
+      <section class="adm-view" id="view-users" hidden>
+        <header class="adm-head">
+          <div>
+            <h1>Comptes</h1>
+            <p class="adm-sub">Tous les comptes de Papote. Clique sur <b>⋯</b> pour bannir, supprimer ou aider quelqu’un à changer son mot de passe.</p>
+          </div>
+        </header>
+        <div class="adm-tools">
+          <label class="adm-search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            <input type="search" id="userSearch" placeholder="Chercher un pseudo" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Chercher un pseudo">
+          </label>
+          <div class="adm-filters" role="group" aria-label="Filtrer les comptes">
+            <button type="button" class="chip on" data-filter="all">Tous</button>
+            <button type="button" class="chip" data-filter="online">En ligne</button>
+            <button type="button" class="chip" data-filter="reported">Signalés</button>
+            <button type="button" class="chip" data-filter="banned">Bannis</button>
+          </div>
+        </div>
+        <div class="adm-table" id="userTable" role="table" aria-label="Comptes"></div>
+      </section>
+
+      <!-- Cas grave -->
+      <section class="adm-view" id="view-help" hidden>
+        <header class="adm-head">
+          <div>
+            <h1>En cas de problème grave</h1>
+            <p class="adm-sub">Menaces, un adulte qui demande des photos, des photos intimes, quelqu’un qui parle de se faire du mal…</p>
+          </div>
+        </header>
+        <ol class="adm-steps">
+          <li>
+            <strong>Préviens tout de suite un adulte de confiance (un parent).</strong>
+            <span>Tu n’as pas à gérer ça tout seul.</span>
+          </li>
+          <li>
+            <strong>Bannis le compte, mais ne le supprime pas.</strong>
+            <span>Supprimer efface ses messages : ils peuvent servir de preuve. Les photos des messages signalés sont de toute façon gardées 1 an (personne ne peut les voir, même pas toi).</span>
+          </li>
+          <li>
+            <strong>L’adulte peut le signaler :</strong>
+            <span class="adm-help-links">
+              <span class="adm-help"><b>3018</b> Harcèlement en ligne · appel gratuit, aussi par appli et tchat</span>
+              <span class="adm-help"><b>internet-signalement.gouv.fr</b> PHAROS · la police, pour les contenus illégaux</span>
+              <span class="adm-help danger"><b>17</b> Si quelqu’un est en danger maintenant</span>
+              <span class="adm-help"><b>3114</b> Si quelqu’un parle de se faire du mal · 24h/24</span>
+            </span>
+          </li>
+        </ol>
+        <div class="adm-panel adm-note">
+          <h2>Ce que tu ne peux pas faire (exprès)</h2>
+          <p>Lire les conversations des gens, ou voir les photos signalées. Tu vois seulement ce qu’on te signale. C’est la loi (le secret des correspondances), et c’est ce qui protège tout le monde, toi compris.</p>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Fenêtre de confirmation -->
+  <dialog id="dlg" class="adm-dlg">
+    <form method="dialog" id="dlgForm">
+      <div class="adm-dlg-icon" id="dlgIcon" aria-hidden="true"></div>
+      <h2 id="dlgTitle"></h2>
+      <div id="dlgBody" class="adm-dlg-body"></div>
+      <label class="adm-dlg-field" id="dlgField" hidden>
+        <span id="dlgFieldLabel"></span>
+        <input type="text" id="dlgInput" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <div class="adm-dlg-foot">
+        <button class="btn ghost" type="button" id="dlgCancel">Annuler</button>
+        <button class="btn primary" type="submit" id="dlgOk">OK</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- Menu d'un compte -->
+  <div class="adm-menu" id="userMenu" role="menu" hidden></div>
+
+  <div class="adm-toasts" id="toasts" aria-live="polite"></div>
+
+  <script type="module" src="admin.js"></script>
+</body>
+</html>

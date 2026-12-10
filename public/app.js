@@ -455,6 +455,7 @@ function onReady(s) {
   }
   gifsEnabled = !!s.gifs;
   $('adminBox').hidden = !s.admin;
+  $('adminBtn').hidden = !s.admin;
   isAdmin = !!s.admin;
   setReportCount(s.reports || 0);
   if (s.rulesOk === false) openRules(true);
@@ -606,6 +607,7 @@ function cleanup() {
   $('chatInner').hidden = true;
   $('chatEmpty').hidden = false;
   $('adminBox').hidden = true;
+  $('adminBtn').hidden = true;
   $('adminResetOut').hidden = true;
   $('adminResetUser').value = '';
 }
@@ -3364,11 +3366,13 @@ let isAdmin = false;
 let reportCount = 0;
 function setReportCount(n) {
   reportCount = n;
-  $('settingsBtn').classList.toggle('has-dot', isAdmin && n > 0);
+  $('adminBarCount').hidden = !(isAdmin && n > 0);
+  $('adminBarCount').textContent = n ? `🚩 ${n}` : '';
+  $('adminBtn').classList.toggle('hot', isAdmin && n > 0);
   $('adminReportsBtn').textContent = n ? `Voir les messages signalés (${n})` : 'Voir les messages signalés';
 }
 function onReportCount(n) {
-  if (isAdmin && n > reportCount) toast('🚩 Un message vient d’être signalé (Personnaliser → Messages signalés)');
+  if (isAdmin && n > reportCount) toast('🚩 Un message vient d’être signalé (Tableau de bord admin, en haut à gauche)');
   setReportCount(n);
   if (groupDialog.open && groupDialog.classList.contains('reports-open')) openAdminReports();
 }

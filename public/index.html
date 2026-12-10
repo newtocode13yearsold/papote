@@ -135,6 +135,12 @@
         </div>
       </header>
 
+      <a class="admin-bar" id="adminBtn" href="/admin.html" hidden>
+        <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
+        <span>Tableau de bord admin</span>
+        <b class="admin-bar-count" id="adminBarCount" hidden></b>
+        <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </a>
       <form id="addForm" class="add-friend">
         <input type="text" name="username" placeholder="Chercher ou ajouter un pseudo" maxlength="20" autocomplete="off" aria-label="Pseudo de ton ami">
         <button class="btn primary small" type="submit">Ajouter</button>
@@ -357,6 +363,9 @@
 
       <!-- Seulement pour l'admin de Papote -->
       <div id="adminBox" hidden>
+        <h3>Admin</h3>
+        <a class="btn primary admin-open" href="/admin.html">🛡️ Ouvrir le tableau de bord admin</a>
+        <p class="settings-note">Tout au même endroit : les signalements, tous les comptes (bannir, supprimer, mot de passe oublié) et quoi faire en cas de problème grave.</p>
         <h3>Messages signalés</h3>
         <button class="btn primary small" type="button" id="adminReportsBtn">Voir les messages signalés</button>
         <p class="settings-note">Les messages que les autres t’ont signalés. Tu peux les supprimer pour tout le monde.</p>
