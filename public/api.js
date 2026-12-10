@@ -112,6 +112,8 @@ function lost(sock, code) {
     else { pending.delete(id); p.reject(new ApiError('network')); }
   }
   if (code === 4001) { stop(); emit({ t: 'loggedOut' }); return; }
+  if (code === 4003) { stop(); emit({ t: 'loggedOut', banned: true }); return; }
+  if (code === 4004) { stop(); emit({ t: 'loggedOut', deleted: true }); return; }
   if (!wanted) return;
   emit({ t: 'offline' });
   // Peut-être que la session est finie (cookie expiré)

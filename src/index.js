@@ -312,6 +312,15 @@ export class Papote extends DurableObject {
       PRIMARY KEY (msg_id, reporter)
     )`);
     s.exec(`CREATE INDEX IF NOT EXISTS reports_done ON reports(done, at)`);
+    // Signalements : le pseudo de l'auteur (s'il supprime son compte) et les messages autour
+    this.addColumn('reports', 'author_name', 'TEXT');
+    this.addColumn('reports', 'context', 'TEXT');
+    // Comptes bannis par l'admin (ne peuvent plus se connecter)
+    this.addColumn('users', 'banned_at', 'INTEGER');
+    // Preuves : photos/fichiers des messages signalés, gardés 1 an même si le message est effacé
+    s.exec(`CREATE TABLE IF NOT EXISTS evidence (blob_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, at INTEGER NOT NULL)`);
+    // Photos "à voir une fois" déjà vues : gardées encore 7 jours (cachées), pour pouvoir les signaler
+    s.exec(`CREATE TABLE IF NOT EXISTS once_purge (blob_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, at INTEGER NOT NULL)`);
   }
 
   addColumn(table, col, def) {
@@ -393,6 +402,33 @@ export class Papote extends DurableObject {
     const u = this.one('SELECT email FROM users WHERE uid = ?', uid);
     return !!u && this.adminEmails().includes(u.email);
   }
+  // La session existe encore (pas déconnecté, pas de nouveau mot de passe) et le compte n'est pas banni
+  sessionOk(uid, sid) {
+    return !!this.one(
+      `SELECT 1 AS x FROM sessions s JOIN users u ON u.uid = s.uid
+       WHERE s.sid = ? AND s.uid = ? AND s.exp > ? AND u.banned_at IS NULL`, String(sid), String(uid), Date.now(),
+    );
+  }
+  isEvidence(blobId) { return !!this.one('SELECT 1 AS x FROM evidence WHERE blob_id = ?', blobId); }
+  // Effacer le fichier d'un message pour de bon (sauf si c'est une preuve gardée pour un signalement)
+  dropBlob(chatId, blobId) {
+    this.sql.exec('DELETE FROM blobs WHERE id = ?', blobId);
+    if (this.isEvidence(blobId)) return;
+    this.sql.exec('DELETE FROM once_purge WHERE blob_id = ?', blobId);
+    this.env.BLOBS.getByName(chatId).del(blobId).catch((err) => console.error('blob', err));
+  }
+  // Ménage : preuves de plus d'un an, photos "vue unique" vues il y a plus de 7 jours
+  purgeOld(now = Date.now()) {
+    for (const e of this.all('SELECT blob_id, chat_id FROM evidence WHERE at < ? LIMIT 200', now - 365 * DAY)) {
+      this.sql.exec('DELETE FROM evidence WHERE blob_id = ?', e.blob_id);
+      if (!this.one('SELECT 1 AS x FROM blobs WHERE id = ?', e.blob_id)) this.env.BLOBS.getByName(e.chat_id).del(e.blob_id).catch(() => {});
+    }
+    for (const o of this.all('SELECT blob_id, chat_id FROM once_purge WHERE at < ? LIMIT 200', now - 7 * DAY)) {
+      this.sql.exec('DELETE FROM once_purge WHERE blob_id = ?', o.blob_id);
+      if (!this.isEvidence(o.blob_id)) this.env.BLOBS.getByName(o.chat_id).del(o.blob_id).catch(() => {});
+    }
+    this.sql.exec('DELETE FROM reports WHERE done = 1 AND at < ?', now - 365 * DAY);
+  }
   adminUids() {
     const emails = this.adminEmails();
     if (!emails.length) return [];
@@ -404,6 +440,63 @@ export class Papote extends DurableObject {
   }
   sendReportCount() {
     this.sendTo(this.adminUids(), { t: 'reports', count: this.pendingReports() });
+  }
+  // Les messages autour d'un message signalé (10 avant, 5 après), en texte seulement :
+  // c'est la personne qui signale (membre de la conversation) qui choisit de les montrer à l'admin.
+  // Pas les messages qu'elle a cachés "pour moi", ni les photos (juste « 📷 Photo »).
+  reportContext(chatId, seq, reporter) {
+    const pick = (where, order, n) => this.all(
+      `SELECT m.id, m.from_uid, m.text, m.at, m.blob_id, m.gif, m.sticker, m.poll, m.game, m.once, b.kind, u.username
+       FROM messages m LEFT JOIN blobs b ON b.id = m.blob_id LEFT JOIN users u ON u.uid = m.from_uid
+       WHERE m.chat_id = ? AND ${where} AND m.deleted = 0
+         AND m.id NOT IN (SELECT msg_id FROM hidden WHERE uid = ?)
+       ORDER BY m.seq ${order} LIMIT ${n}`, chatId, seq, reporter,
+    );
+    const rows = [...pick('m.seq < ?', 'DESC', 10).reverse(), ...pick('m.seq >= ?', 'ASC', 6)];
+    return rows.map((m) => {
+      let t = m.text || '';
+      if (m.once) t = '📷 Photo à voir une fois';
+      else if (m.blob_id) t = `${m.kind === 'image' ? '📷 Photo' : m.kind === 'voice' ? '🎤 Message vocal' : '📎 Fichier'}${t ? ' · ' + t : ''}`;
+      else if (m.gif) t = `GIF${t ? ' · ' + t : ''}`;
+      else if (m.sticker) t = 'Sticker';
+      else if (m.game) t = '🎲 Mini-jeu';
+      else if (m.poll) t = `📊 Sondage${t ? ' · ' + t : ''}`;
+      return { id: m.id, who: m.username || '?', text: t.slice(0, 500), at: m.at };
+    });
+  }
+
+  // Supprimer un compte pour toujours (par l'admin) : le compte, ses conversations seul à seul,
+  // ses messages dans les groupes, sa photo, ses stickers. Les signalements et les preuves restent.
+  async deleteAccount(u) {
+    const uid = u.uid;
+    for (const ws of this.ctx.getWebSockets(uid)) { try { ws.close(4004, 'deleted'); } catch {} }
+    for (const c of this.all('SELECT c.id, c.is_group FROM chats c JOIN members m ON m.chat_id = c.id WHERE m.uid = ?', uid)) {
+      if (!c.is_group || this.memberUids(c.id).length <= 1) { this.deleteChat(c.id); continue; }
+      // Groupe : ses messages disparaissent, puis il sort du groupe
+      for (const r of this.all('SELECT id, chat_id, blob_id FROM messages WHERE chat_id = ? AND from_uid = ?', c.id, uid)) {
+        this.wipeMessage(r);
+      }
+      this.sql.exec('DELETE FROM members WHERE chat_id = ? AND uid = ?', c.id, uid);
+      this.refreshLast(c.id);
+      this.pushChat(c.id);
+    }
+    const walls = Object.keys(this.wallsOf(uid));
+    const stickers = this.all('SELECT id FROM stickers WHERE uid = ?', uid).map((r) => r.id);
+    for (const t of ['sessions', 'push_subs', 'scheduled', 'stars', 'hidden', 'stickers', 'reactions', 'votes', 'views', 'resets']) {
+      this.sql.exec(`DELETE FROM ${t} WHERE uid = ?`, uid);
+    }
+    this.sql.exec('DELETE FROM blocks WHERE uid = ? OR other = ?', uid, uid);
+    this.sql.exec('DELETE FROM users WHERE uid = ?', uid);
+    this.sendAll({ t: 'personGone', uid });
+    const store = (name) => this.env.BLOBS.getByName(name);
+    await Promise.all([
+      store('avatars').del(uid),
+      ...walls.map((chatId) => store('walls').del(`${uid}_${chatId}`)),
+      ...stickers.map((id) => store('stickers').del(id)),
+    ]).catch((err) => console.error('delete account', err));
+  }
+  bannedList() {
+    return this.all('SELECT uid, username, banned_at AS at FROM users WHERE banned_at IS NOT NULL ORDER BY banned_at DESC LIMIT 200');
   }
   adminNames() {
     const emails = this.adminEmails();
@@ -592,7 +685,8 @@ export class Papote extends DurableObject {
 
   // Avant de montrer une photo/un fichier : faut être dans la conversation.
   // Photo "à voir une fois" : chaque personne ne peut l'ouvrir qu'une fois (pas celui qui l'a envoyée).
-  blobAccess(uid, chatId, blobId) {
+  blobAccess(uid, chatId, blobId, sid) {
+    if (!this.sessionOk(uid, sid)) return { ok: false, out: true };
     if (!this.isMember(chatId, uid)) return { ok: false };
     const m = this.one('SELECT id, from_uid, once FROM messages WHERE blob_id = ? AND chat_id = ?', blobId, chatId);
     if (!m || !m.once) return { ok: true };
@@ -604,8 +698,14 @@ export class Papote extends DurableObject {
     const others = this.memberUids(chatId).filter((u) => u !== m.from_uid);
     const seen = this.all('SELECT uid FROM views WHERE msg_id = ?', m.id).map((r) => r.uid);
     const last = others.every((u) => seen.includes(u));
-    if (last) this.sql.exec('DELETE FROM blobs WHERE id = ?', blobId);
-    return { ok: true, once: true, last };
+    // Tout le monde l'a vue : plus personne ne peut la revoir, mais on la garde encore 7 jours
+    // (cachée) au cas où quelqu'un la signale (chantage, photo intime…)
+    if (last) {
+      this.sql.exec('DELETE FROM blobs WHERE id = ?', blobId);
+      this.sql.exec('INSERT OR IGNORE INTO once_purge (blob_id, chat_id, at) VALUES (?, ?, ?)', blobId, chatId, Date.now());
+      this.scheduleExpiry();
+    }
+    return { ok: true, once: true };
   }
 
   // ---------- Messages éphémères : on efface ceux qui ont expiré ----------
@@ -613,8 +713,9 @@ export class Papote extends DurableObject {
   scheduleExpiry() {
     const a = this.one('SELECT MIN(expires_at) AS t FROM messages WHERE expires_at IS NOT NULL')?.t;
     const b = this.one('SELECT MIN(at) AS t FROM scheduled')?.t;
-    const next = a && b ? Math.min(a, b) : a || b;
-    if (!next) return;
+    const o = this.one('SELECT MIN(at) AS t FROM once_purge')?.t;
+    const next = [a, b, o != null ? o + 7 * DAY : null].filter(Boolean).reduce((x, y) => Math.min(x, y), Infinity);
+    if (next === Infinity) return;
     this.ctx.storage.getAlarm().then((cur) => {
       if (!cur || cur > next) return this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
     }).catch((err) => console.error('alarm', err));
@@ -630,6 +731,7 @@ export class Papote extends DurableObject {
     }
     for (const id of chats) { this.refreshLast(id); this.pushChat(id); }
     this.sendScheduled(now);
+    this.purgeOld(now);
     this.scheduleExpiry();
   }
 
@@ -662,10 +764,7 @@ export class Papote extends DurableObject {
     this.unpinIf(r.chat_id, r.id);
     this.sql.exec('DELETE FROM messages WHERE id = ?', r.id);
     this.sql.exec(`UPDATE messages SET reply_text = '⏱️ Message disparu' WHERE reply_id = ? AND chat_id = ?`, r.id, r.chat_id);
-    if (r.blob_id) {
-      this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
-      this.env.BLOBS.getByName(r.chat_id).del(r.blob_id).catch((err) => console.error('blob', err));
-    }
+    if (r.blob_id) this.dropBlob(r.chat_id, r.blob_id);
   }
 
   // ---------- Requêtes SQL ----------
@@ -699,6 +798,7 @@ export class Papote extends DurableObject {
   getSecret() { return this.secret(); }
 
   async newSession(uid) {
+    if (this.one('SELECT 1 AS x FROM users WHERE uid = ? AND banned_at IS NOT NULL', uid)) return { error: 'banned' };
     const now = Date.now();
     const sid = randomId(24);
     const exp = now + SESSION_DAYS * DAY;
@@ -995,7 +1095,7 @@ export class Papote extends DurableObject {
     const pair = new WebSocketPair();
     const [client, server] = Object.values(pair);
     const ok = this.one('SELECT 1 AS x FROM sessions WHERE sid = ? AND uid = ? AND exp > ?', sid, uid, Date.now())
-      && this.one('SELECT 1 AS x FROM users WHERE uid = ?', uid);
+      && this.one('SELECT 1 AS x FROM users WHERE uid = ? AND banned_at IS NULL', uid);
     this.ctx.acceptWebSocket(server, ok ? [uid] : []);
     if (!ok) {
       server.close(4001, 'logged-out'); // session finie (déconnecté ailleurs)
@@ -1180,7 +1280,7 @@ export class Papote extends DurableObject {
       nicks: this.nicksOf(uid),
       scheduled: this.scheduledOf(uid),
       chats: this.chatsFor(uid),
-      people: this.all('SELECT uid, username, avatar, status FROM users WHERE uid != ? ORDER BY username_lower LIMIT 2000', uid),
+      people: this.all('SELECT uid, username, avatar, status FROM users WHERE uid != ? AND banned_at IS NULL ORDER BY username_lower LIMIT 2000', uid),
       status,
       pushKey: this.vapid?.pub || null,
       gifs: !!this.env.GIPHY_KEY,
@@ -1231,12 +1331,20 @@ export class Papote extends DurableObject {
     this.sql.exec('DELETE FROM messages WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM members WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM chats WHERE id = ?', chatId);
-    const hadBlobs = this.one('SELECT 1 AS x FROM blobs WHERE chat_id = ?', chatId);
+    const ids = [
+      ...this.all('SELECT id FROM blobs WHERE chat_id = ?', chatId).map((r) => r.id),
+      ...this.all('SELECT blob_id AS id FROM once_purge WHERE chat_id = ?', chatId).map((r) => r.id),
+    ];
     this.sql.exec('DELETE FROM blobs WHERE chat_id = ?', chatId);
+    this.sql.exec('DELETE FROM once_purge WHERE chat_id = ?', chatId);
     this.sendTo(uids, { t: 'chatGone', id: chatId });
-    // Les photos et fichiers de la conversation sont effacés aussi
-    if (hadBlobs) {
-      const p = this.env.BLOBS.getByName(chatId).deleteAll().catch((err) => console.error('blobs', err));
+    // Les photos et fichiers de la conversation sont effacés aussi (sauf les preuves d'un signalement)
+    if (ids.length) {
+      const store = this.env.BLOBS.getByName(chatId);
+      const kept = this.one('SELECT 1 AS x FROM evidence WHERE chat_id = ?', chatId);
+      const p = kept
+        ? Promise.all(ids.filter((id) => !this.isEvidence(id)).map((id) => store.del(id))).catch((err) => console.error('blobs', err))
+        : store.deleteAll().catch((err) => console.error('blobs', err));
       this.ctx.waitUntil?.(p);
     }
   }
@@ -1315,10 +1423,7 @@ export class Papote extends DurableObject {
     this.sql.exec('DELETE FROM votes WHERE msg_id = ?', r.id);
     this.sql.exec('DELETE FROM views WHERE msg_id = ?', r.id);
     this.sql.exec(`UPDATE messages SET reply_text = '🚫 Message supprimé' WHERE reply_id = ? AND chat_id = ?`, r.id, chatId);
-    if (r.blob_id) {
-      this.sql.exec('DELETE FROM blobs WHERE id = ?', r.blob_id);
-      this.env.BLOBS.getByName(chatId).del(r.blob_id).catch((err) => console.error('blob', err));
-    }
+    if (r.blob_id) this.dropBlob(chatId, r.blob_id);
     this.refreshLast(chatId);
     this.sendUpdates(chatId, r.id);
     this.pushChat(chatId);
@@ -1479,14 +1584,18 @@ const OPS = {
     must(this.hit(`report:${uid}`, 30, HOUR), 'too-many');
     // Ce que l'admin verra : le texte, mais jamais la photo ou le fichier lui-même
     let snap = r.text || '';
-    if (r.blob_id) snap = `[${r.kind === 'image' ? '📷 Photo' : r.kind === 'voice' ? '🎤 Message vocal' : '📎 Fichier'}] ${snap}`;
+    if (r.blob_id) this.sql.exec('INSERT OR IGNORE INTO evidence (blob_id, chat_id, msg_id, at) VALUES (?, ?, ?, ?)', r.blob_id, chatId, r.id, Date.now());
+    if (r.once) snap = `[📷 Photo à voir une fois] ${snap}`;
+    else if (r.blob_id) snap = `[${r.kind === 'image' ? '📷 Photo' : r.kind === 'voice' ? '🎤 Message vocal' : '📎 Fichier'}] ${snap}`;
     else if (r.gif) snap = `[GIF] ${snap}`;
     else if (r.sticker) snap = `[Sticker] ${snap}`;
     else if (r.poll) snap = `[Sondage] ${snap}`;
     this.sql.exec(
-      `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       r.id, uid, chatId, r.from_uid, reason, String(note || '').trim().slice(0, 300), snap.trim().slice(0, 1000), Date.now(),
+      this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?',
+      JSON.stringify(this.reportContext(chatId, r.seq, uid)),
     );
     this.sendReportCount();
     return { admins: this.adminNames().length > 0 };
@@ -1501,9 +1610,11 @@ const OPS = {
   adminReports(uid) {
     must(this.isAdmin(uid));
     // On garde les signalements traités 1 an (preuve en cas de souci), puis on les efface
-    this.sql.exec('DELETE FROM reports WHERE done = 1 AND at < ?', Date.now() - 365 * DAY);
+    this.purgeOld();
     const rows = this.all(
-      `SELECT r.*, m.deleted AS gone, a.username AS author_name, p.username AS reporter_name
+      `SELECT r.*, m.deleted AS gone, COALESCE(a.username, r.author_name) AS author_label, a.banned_at AS author_banned, p.username AS reporter_name,
+       (SELECT COUNT(*) FROM evidence e WHERE e.msg_id = r.msg_id) AS kept,
+       (SELECT 1 FROM users x WHERE x.uid = r.author) AS author_exists
        FROM reports r LEFT JOIN messages m ON m.id = r.msg_id
        LEFT JOIN users a ON a.uid = r.author LEFT JOIN users p ON p.uid = r.reporter
        WHERE r.done = 0 ORDER BY r.at`,
@@ -1512,11 +1623,17 @@ const OPS = {
     for (const r of rows) {
       let it = byMsg.get(r.msg_id);
       if (!it) {
-        it = { msgId: r.msg_id, author: r.author_name || '?', text: r.snapshot, gone: r.gone !== 0, at: r.at, reasons: [], notes: [], by: [] };
+        it = {
+          msgId: r.msg_id, author: r.author_label || '?', authorUid: r.author_exists ? r.author : null,
+          deletedAccount: !r.author_exists, banned: !!r.author_banned, kept: r.kept > 0, context: [],
+          text: r.snapshot, gone: r.gone !== 0, at: r.at, reasons: [], notes: [], by: [],
+        };
         byMsg.set(r.msg_id, it);
       }
       it.at = Math.max(it.at, r.at);
       if (!it.reasons.includes(r.reason)) it.reasons.push(r.reason);
+      // Le contexte le plus long (si plusieurs personnes ont signalé le même message)
+      try { const ctx = JSON.parse(r.context || '[]'); if (ctx.length > it.context.length) it.context = ctx; } catch {}
       if (r.note) it.notes.push(r.note);
       it.by.push(r.reporter_name || '?');
     }
@@ -1537,6 +1654,43 @@ const OPS = {
     this.sendReportCount();
   },
 
+  // L'admin : bannir (ou débannir) un compte. Banni = déconnecté partout, ne peut plus se reconnecter,
+  // n'apparaît plus dans « Tout le monde ». Ses messages restent (ils servent de preuve).
+  adminBan(uid, { other, username, banned }) {
+    must(this.isAdmin(uid));
+    const u = typeof username === 'string'
+      ? this.one('SELECT uid, username, email FROM users WHERE username_lower = ?', username.trim().replace(/^@/, '').toLowerCase())
+      : this.one('SELECT uid, username, email FROM users WHERE uid = ?', String(other));
+    must(u, 'not-found');
+    must(u.uid !== uid && !this.adminEmails().includes(u.email), 'refused');
+    if (banned) {
+      this.sql.exec('UPDATE users SET banned_at = ? WHERE uid = ? AND banned_at IS NULL', Date.now(), u.uid);
+      this.sql.exec('DELETE FROM sessions WHERE uid = ?', u.uid);
+      this.sql.exec('DELETE FROM push_subs WHERE uid = ?', u.uid);
+      this.sql.exec('DELETE FROM scheduled WHERE uid = ?', u.uid);
+      for (const ws of this.ctx.getWebSockets(u.uid)) { try { ws.close(4003, 'banned'); } catch {} }
+      this.sendAll({ t: 'personGone', uid: u.uid });
+    } else {
+      this.sql.exec('UPDATE users SET banned_at = NULL WHERE uid = ?', u.uid);
+    }
+    return { username: u.username, banned: !!banned, list: this.bannedList() };
+  },
+  // L'admin : supprimer un compte pour toujours (on ne peut pas revenir en arrière)
+  async adminDelete(uid, { other, username }) {
+    must(this.isAdmin(uid));
+    const u = typeof username === 'string'
+      ? this.one('SELECT uid, username, email FROM users WHERE username_lower = ?', username.trim().replace(/^@/, '').toLowerCase())
+      : this.one('SELECT uid, username, email FROM users WHERE uid = ?', String(other));
+    must(u, 'not-found');
+    must(u.uid !== uid && !this.adminEmails().includes(u.email), 'refused');
+    await this.deleteAccount(u);
+    return { username: u.username, list: this.bannedList() };
+  },
+  adminBanned(uid) {
+    must(this.isAdmin(uid));
+    return this.bannedList();
+  },
+
   // Mode nuit, couleur, fond, taille du texte
   prefs(uid, { prefs: p }) {
     must(p && typeof p === 'object'
@@ -1549,8 +1703,8 @@ const OPS = {
   // Demande d'ami (avec l'uid ou le pseudo)
   request(uid, { to, name }) {
     let other = null;
-    if (typeof name === 'string') other = this.one('SELECT uid FROM users WHERE username_lower = ?', name.trim().toLowerCase());
-    else if (typeof to === 'string') other = this.one('SELECT uid FROM users WHERE uid = ?', to);
+    if (typeof name === 'string') other = this.one('SELECT uid FROM users WHERE username_lower = ? AND banned_at IS NULL', name.trim().toLowerCase());
+    else if (typeof to === 'string') other = this.one('SELECT uid FROM users WHERE uid = ? AND banned_at IS NULL', to);
     must(other, 'not-found');
     must(other.uid !== uid, 'self');
     must(!this.one('SELECT 1 AS x FROM blocks WHERE uid = ? AND other = ?', uid, other.uid), 'you-blocked');
@@ -2189,6 +2343,13 @@ function sessionKey(env) {
 }
 
 // Lit le cookie de session et vérifie sa signature -> { uid, sid } ou null
+// Comme readSession, mais demande aussi au serveur si la session existe encore
+// (déconnecté, nouveau mot de passe ou compte banni = le cookie ne marche plus)
+async function liveSession(request, env) {
+  const s = await readSession(request, env);
+  if (!s) return null;
+  return (await env.PAPOTE.getByName('main').sessionOk(s.uid, s.sid)) ? s : null;
+}
 async function readSession(request, env) {
   const cookie = request.headers.get('Cookie') || '';
   const m = cookie.match(new RegExp(`(?:^|;\\s*)${COOKIE}=([^;]+)`));
@@ -2237,7 +2398,7 @@ async function turnServers(env) {
 function json(data, status = 200, headers = {}) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', ...headers },
+    headers: { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff', ...headers },
   });
 }
 function cookieHeader(url, token, maxAge) {
@@ -2260,7 +2421,7 @@ async function route(request, env, url) {
   }
 
   if (path === '/api/me' && method === 'GET') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     return json({ uid: s ? s.uid : null }); // null = pas connecté
   }
 
@@ -2312,7 +2473,7 @@ async function route(request, env, url) {
   }
   // Photo de profil : POST /api/avatar (une image JPEG déjà réduite par le navigateur)
   if (path === '/api/avatar' && method === 'POST') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     const data = await request.arrayBuffer();
     const type = (request.headers.get('Content-Type') || '').toLowerCase();
@@ -2344,7 +2505,7 @@ async function route(request, env, url) {
 
   // Ajouter un sticker à ma collection : POST /api/sticker?w=...&h=... (image déjà réduite par le navigateur)
   if (path === '/api/sticker' && method === 'POST') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     const data = await request.arrayBuffer();
     const type = (request.headers.get('Content-Type') || '').toLowerCase();
@@ -2371,7 +2532,7 @@ async function route(request, env, url) {
 
   // Mon fond d'écran perso pour une conversation : POST /api/wall?chat=... / GET /api/wall/{chat}?v=...
   if (path === '/api/wall' && method === 'POST') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     const chatId = url.searchParams.get('chat') || '';
     if (!CHAT_RE.test(chatId)) return json({ error: 'invalid' }, 400);
@@ -2406,7 +2567,7 @@ async function route(request, env, url) {
 
   // Chercher des GIF (avec GIPHY, si une clé est configurée) : GET /api/gif?q=...
   if (path === '/api/gif' && method === 'GET') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     if (!env.GIPHY_KEY) return json({ error: 'no-gif' }, 404);
     const q = (url.searchParams.get('q') || '').trim().slice(0, 50);
@@ -2426,7 +2587,7 @@ async function route(request, env, url) {
   // Le relais TURN de Cloudflare fait passer le son et l'image quand les deux appareils
   // ne peuvent pas se parler directement (4G, box, réseau d'école…).
   if (path === '/api/turn' && method === 'GET') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     return json({ iceServers: await turnServers(env) }, 200, { 'Cache-Control': 'private, no-store' });
   }
@@ -2450,7 +2611,7 @@ async function route(request, env, url) {
 
   // Envoyer une photo ou un fichier : POST /api/upload?chat=...&kind=image|file&name=...&type=...&w=...&h=...
   if (path === '/api/upload' && method === 'POST') {
-    const s = await readSession(request, env);
+    const s = await liveSession(request, env);
     if (!s) return json({ error: 'logged-out' }, 401);
     const q = url.searchParams;
     const chatId = q.get('chat') || '';
@@ -2478,10 +2639,11 @@ async function route(request, env, url) {
     if (!s) return new Response('Connecte-toi pour voir ce fichier.', { status: 401 });
     const [, chatId, id] = bm;
     if (!CHAT_RE.test(chatId) || !ID_RE.test(id)) return new Response('Introuvable', { status: 404 });
-    if (request.headers.get('If-None-Match') === `"${id}"`) return new Response(null, { status: 304 });
     // Seulement les membres de la conversation ; photo "à voir une fois" : une seule fois
-    const access = await main.blobAccess(s.uid, chatId, id);
+    const access = await main.blobAccess(s.uid, chatId, id, s.sid);
+    if (access.out) return new Response('Connecte-toi pour voir ce fichier.', { status: 401 });
     if (!access.ok) return new Response(access.gone ? 'Photo déjà vue' : 'Introuvable', { status: access.gone ? 410 : 404 });
+    if (!access.once && request.headers.get('If-None-Match') === `"${id}"`) return new Response(null, { status: 304 });
 
     let start = null;
     let end = null;
@@ -2518,7 +2680,6 @@ async function route(request, env, url) {
     if (access.once) {
       headers['Cache-Control'] = 'no-store';
       delete headers.ETag;
-      if (access.last) await store.del(id); // tout le monde l'a vue : effacée pour de bon
     }
     return new Response(method === 'HEAD' ? null : f.data, { status: partial ? 206 : 200, headers });
   }

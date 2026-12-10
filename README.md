@@ -29,6 +29,19 @@ Et aussi :
   les acceptent à leur prochaine connexion). Un message gênant → clic droit / appui long → « Signaler ».
   L'admin le voit dans *Personnaliser → Messages signalés* et peut le supprimer pour tout le monde
   (les photos signalées ne lui sont jamais montrées, seulement le texte).
+- **Bannir** : l'admin peut bannir un compte (*Personnaliser → Comptes bannis*, ou depuis un message signalé).
+  Le compte est déconnecté partout et ne peut plus se reconnecter.
+- **Supprimer un compte pour toujours** : l'admin peut aussi effacer un compte (il faut retaper le pseudo
+  pour confirmer). Son compte, ses conversations seul à seul et ses messages dans les groupes disparaissent ;
+  les signalements et les preuves restent.
+- **Contexte des signalements** : avec le message signalé, l'admin voit les 10 messages d'avant et les 5
+  d'après (texte seulement). L'admin ne peut jamais lire une conversation qu'on ne lui a pas signalée
+  (le secret des correspondances l'interdit).
+- **Preuves** : la photo ou le fichier d'un message signalé est gardé 1 an, même si le message est effacé,
+  pour la police si besoin (personne ne peut le voir dans Papote). Les photos « à voir une fois » restent
+  encore 7 jours cachées après avoir été vues, pour pouvoir les signaler.
+- **Sécurité** : `public/_headers` ajoute les en-têtes de sécurité (CSP, anti-iframe…) à toutes les pages,
+  et un cookie ne marche plus du tout après une déconnexion, un nouveau mot de passe ou un bannissement.
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
   ↑ pour modifier ton dernier message.
 

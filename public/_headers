@@ -1,0 +1,12 @@
+# En-têtes de sécurité pour toutes les pages de Papote (servies par Cloudflare)
+# - CSP : le navigateur n'exécute que le code de Papote (pas de script injecté par un pirate)
+# - frame-ancestors / X-Frame-Options : un autre site ne peut pas afficher Papote en cachette
+# - Permissions-Policy : caméra et micro seulement pour Papote, jamais la position
+/*
+  Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https://*.giphy.com; media-src 'self' blob:; connect-src 'self' https://identitytoolkit.googleapis.com; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'
+  X-Frame-Options: DENY
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+  Permissions-Policy: camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()
+  Strict-Transport-Security: max-age=31536000
+  Cross-Origin-Opener-Policy: same-origin

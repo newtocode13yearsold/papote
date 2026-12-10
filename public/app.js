@@ -94,6 +94,7 @@ function friendlyError(err) {
     'bad-credentials': 'Email ou mot de passe incorrect.',
     'too-many': 'Trop d’essais. Réessaie dans quelques minutes.',
     rules: 'Pour créer ton compte, coche « J’accepte les règles de Papote ».',
+    banned: 'Ce compte a été suspendu par l’admin de Papote parce qu’il ne respectait pas les règles.',
     network: 'Pas de connexion internet.',
     'already-sent': 'Demande déjà envoyée, attends sa réponse.',
     'already-friends': 'Vous êtes déjà amis.',
@@ -412,8 +413,10 @@ function onServer(ev) {
     case 'loggedOut':
       cleanup();
       show('authScreen');
-      goToLogin(lastEmail(), 'Tu as été déconnecté. Reconnecte-toi.');
+      goToLogin(ev.deleted ? '' : lastEmail(), ev.banned ? friendlyError({ code: 'banned' })
+        : ev.deleted ? 'Ce compte a été supprimé par l’admin de Papote.' : 'Tu as été déconnecté. Reconnecte-toi.');
       break;
+    case 'personGone': onPersonGone(ev.uid); break;
   }
 }
 
@@ -509,6 +512,12 @@ function onChatGone(id) {
 }
 
 // Quelqu'un s'inscrit, ou change sa photo de profil
+// Un compte banni disparaît de « Tout le monde »
+function onPersonGone(uid) {
+  if (!me || uid === me.uid) return;
+  people = people.filter((p) => p.uid !== uid);
+  renderLists();
+}
 function onPerson(p) {
   if (!me) return;
   if (p.uid === me.uid) {
@@ -3224,7 +3233,7 @@ function rulesBody() {
   }
   return [
     list,
-    mk('p', 'settings-note', 'Un message te dérange ? Appuie dessus (ou clic droit) → « Signaler ». L’admin de Papote le verra et pourra le supprimer. Tu peux aussi bloquer la personne.'),
+    mk('p', 'settings-note', 'Un message te dérange ? Appuie dessus (ou clic droit) → « Signaler ». L’admin de Papote le verra, avec les messages écrits juste avant et après, et pourra le supprimer. Tu peux aussi bloquer la personne. L’admin ne lit jamais les conversations : il ne voit que ce qu’on lui signale.'),
     mk('p', 'settings-note', 'Harcèlement : parles-en à un adulte, ou appelle le 3018 (gratuit, anonyme, 7 jours sur 7).'),
   ];
 }
@@ -3286,7 +3295,7 @@ function reportMessage(msgId) {
   blockRow.append(mk('span', 'pick-name', `Bloquer aussi ${author}`), blockBox);
   const msg = mk('p', 'msg');
   const body = [
-    mk('p', 'settings-note', `Le message de ${author} sera envoyé à l’admin de Papote. ${author} ne saura pas que c’est toi.`),
+    mk('p', 'settings-note', `Le message de ${author} sera envoyé à l’admin de Papote, avec les messages écrits juste avant et juste après (le texte seulement, jamais les photos), pour qu’il comprenne ce qui s’est passé. ${author} ne saura pas que c’est toi.`),
     mk('h3', '', 'Pourquoi ?'), list, note,
   ];
   if (!isBlockedByMe(m.from)) body.push(blockRow);
@@ -3333,6 +3342,7 @@ async function openAdminReports() {
   let items;
   try { items = await api.call('adminReports', {}); } catch (err) { toast(friendlyError(err)); return; }
   const body = [];
+  const toReveal = []; // le message signalé, à montrer au milieu de son contexte
   if (!items.length) body.push(mk('p', 'settings-note', 'Aucun message signalé. 🎉'));
   else body.push(mk('p', 'settings-note', 'Supprimer efface le message pour tout le monde. Classer garde le message (tu trouves qu’il respecte les règles). Les photos ne sont pas montrées ici.'));
   for (const it of items) {
@@ -3340,8 +3350,23 @@ async function openAdminReports() {
     const head = mk('div', 'report-head');
     head.append(mk('strong', '', it.author), mk('span', 'report-when', new Date(it.at).toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' })));
     card.append(head);
-    card.append(mk('p', 'report-text', it.text || '(message vide)'));
+    if (it.context?.length) {
+      const conv = mk('div', 'report-context');
+      for (const c of it.context) {
+        const line = mk('div', 'report-line' + (c.id === it.msgId ? ' reported' : ''));
+        line.append(mk('strong', '', c.who + ' : '), mk('span', '', c.text || '(vide)'));
+        conv.append(line);
+        if (c.id === it.msgId) toReveal.push([conv, line]);
+      }
+      card.append(conv);
+      if (!it.context.some((c) => c.id === it.msgId)) card.append(mk('p', 'report-text', it.text || '(message vide)'));
+    } else {
+      card.append(mk('p', 'report-text', it.text || '(message vide)'));
+    }
     if (it.gone) card.append(mk('p', 'settings-note', 'Ce message est déjà supprimé.'));
+    if (it.kept) card.append(mk('p', 'settings-note', '🔒 La photo ou le fichier est gardé 1 an comme preuve (personne ne peut le voir). Si c’est grave, préviens un adulte : la police pourra le demander.'));
+    if (it.banned) card.append(mk('p', 'report-why', `⛔ ${it.author} est banni.`));
+    if (it.deletedAccount) card.append(mk('p', 'report-why', `🗑️ Le compte de ${it.author} a été supprimé.`));
     card.append(mk('p', 'report-why', '🚩 ' + it.reasons.map((r) => REASON_LABEL[r] || r).join(' · ')));
     for (const n of it.notes) card.append(mk('p', 'report-note', `« ${n} »`));
     card.append(mk('p', 'settings-note', `Signalé par ${it.by.join(', ')}`));
@@ -3358,6 +3383,19 @@ async function openAdminReports() {
     del.onclick = () => act('delete');
     ign.onclick = () => act('ignore');
     row.append(del, ign);
+    if (!it.banned && it.authorUid) {
+      const ban = mk('button', 'btn ghost small danger', `Bannir ${it.author}`); ban.type = 'button';
+      ban.onclick = async () => {
+        if (!(await banUser({ other: it.authorUid }, it.author))) return;
+        openAdminReports();
+      };
+      row.append(ban);
+    }
+    if (it.authorUid) {
+      const delAcc = mk('button', 'btn ghost small danger', 'Supprimer le compte'); delAcc.type = 'button';
+      delAcc.onclick = async () => { if (await deleteUser({ other: it.authorUid }, it.author)) openAdminReports(); };
+      row.append(delAcc);
+    }
     card.append(row);
     body.push(card);
   }
@@ -3365,9 +3403,78 @@ async function openAdminReports() {
   close.onclick = () => groupDialog.close();
   openGroupDialog('🚩 Messages signalés', body, [close]);
   groupDialog.classList.add('reports-open');
+  for (const [conv, line] of toReveal) conv.scrollTop = line.offsetTop - conv.clientHeight / 2 + line.offsetHeight / 2; // (.report-context est en position: relative)
 }
 groupDialog.addEventListener('close', () => groupDialog.classList.remove('reports-open'));
 $('adminReportsBtn').addEventListener('click', () => { settings.close(); openAdminReports(); });
+
+// ---------- Admin : bannir un compte ----------
+async function banUser(who, name) {
+  if (!confirm(`Bannir ${name} ? Son compte est déconnecté partout et ne pourra plus se reconnecter. Ses messages restent (comme preuve). Tu pourras le débannir plus tard.`)) return false;
+  try {
+    const r = await api.call('adminBan', { ...who, banned: true });
+    toast(`⛔ ${r.username} est banni.`);
+    return r;
+  } catch (err) { toast(friendlyError(err)); return false; }
+}
+// Supprimer un compte pour toujours (deux confirmations : on ne peut pas revenir en arrière)
+async function deleteUser(who, name) {
+  if (!confirm(`Supprimer le compte de ${name} POUR TOUJOURS ?\n\nSon compte, ses conversations seul à seul, ses messages dans les groupes, sa photo et ses stickers seront effacés. On ne pourra pas revenir en arrière.\n\n(Les signalements et les preuves sont gardés.)`)) return false;
+  const typed = prompt(`Pour confirmer, écris le pseudo : ${name}`);
+  if (typed == null) return false;
+  if (typed.trim().replace(/^@/, '').toLowerCase() !== String(name).toLowerCase()) { toast('Ce n’est pas le bon pseudo : rien n’a été supprimé.'); return false; }
+  try {
+    const r = await api.call('adminDelete', who);
+    toast(`🗑️ Le compte de ${r.username} est supprimé.`);
+    return r;
+  } catch (err) { toast(friendlyError(err)); return false; }
+}
+async function openBanned() {
+  let list;
+  try { list = await api.call('adminBanned', {}); } catch (err) { toast(friendlyError(err)); return; }
+  const input = document.createElement('input');
+  input.type = 'text'; input.maxLength = 40; input.placeholder = 'Pseudo à bannir';
+  input.autocapitalize = 'off'; input.spellcheck = false;
+  input.setAttribute('aria-label', 'Pseudo du compte à bannir');
+  const go = mk('button', 'btn primary small danger', 'Bannir'); go.type = 'button';
+  go.onclick = async () => {
+    const name = input.value.trim().replace(/^@/, '');
+    if (!name) return input.focus();
+    if (await banUser({ username: name }, name)) openBanned();
+  };
+  input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go.click(); } });
+  const wipe = mk('button', 'btn ghost small danger', 'Supprimer pour toujours'); wipe.type = 'button';
+  wipe.onclick = async () => {
+    const name = input.value.trim().replace(/^@/, '');
+    if (!name) return input.focus();
+    if (await deleteUser({ username: name }, name)) openBanned();
+  };
+  const row = mk('div', 'inline-row'); row.append(input, go, wipe);
+  const body = [
+    mk('p', 'settings-note', 'Bannir : le compte est déconnecté partout, ne peut plus se reconnecter et disparaît de « Tout le monde ». Tu peux le débannir plus tard.'),
+    mk('p', 'settings-note', 'Supprimer pour toujours : le compte et ses messages sont effacés, on ne peut pas revenir en arrière.'),
+    row, mk('h3', '', 'Comptes bannis'),
+  ];
+  if (!list.length) body.push(mk('p', 'settings-note', 'Personne.'));
+  for (const b of list) {
+    const line = mk('div', 'inline-row ban-row');
+    const when = new Date(b.at).toLocaleDateString('fr-FR');
+    const un = mk('button', 'btn ghost small', 'Débannir'); un.type = 'button';
+    un.onclick = async () => {
+      if (!confirm(`Débannir ${b.username} ? Il pourra de nouveau se connecter.`)) return;
+      try { await api.call('adminBan', { other: b.uid, banned: false }); toast(`${b.username} est débanni.`); openBanned(); }
+      catch (err) { toast(friendlyError(err)); }
+    };
+    const del = mk('button', 'btn ghost small danger', 'Supprimer'); del.type = 'button';
+    del.onclick = async () => { if (await deleteUser({ other: b.uid }, b.username)) openBanned(); };
+    line.append(mk('span', 'pick-name', `${b.username} · depuis le ${when}`), un, del);
+    body.push(line);
+  }
+  const close = mk('button', 'btn ghost small', 'Fermer'); close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  openGroupDialog('⛔ Comptes bannis', body, [close]);
+}
+$('adminBannedBtn').addEventListener('click', () => { settings.close(); openBanned(); });
 $('adminResetUser').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); adminCreateResetLink(); } });
 $('adminResetCopy').addEventListener('click', async () => {
   try { await navigator.clipboard.writeText($('adminResetLink').value); toast('Lien copié ✓'); }
