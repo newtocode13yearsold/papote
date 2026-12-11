@@ -523,10 +523,11 @@ function onChatGone(id) {
 }
 
 // Quelqu'un s'inscrit, ou change sa photo de profil
-// Un compte banni disparaît de « Tout le monde »
+// Un compte banni ou supprimé disparaît (aussi des résultats de recherche)
 function onPersonGone(uid) {
   if (!me || uid === me.uid) return;
   people = people.filter((p) => p.uid !== uid);
+  found = found.filter((p) => p.uid !== uid);
   renderLists();
 }
 function onPerson(p) {
@@ -602,6 +603,9 @@ function cleanup() {
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
   $('peopleList').replaceChildren();
+  found = []; foundFor = '';
+  $('addForm').username.value = '';
+  $('peopleBox').hidden = true;
   $('app').classList.remove('in-chat');
   $('chatInner').hidden = true;
   $('chatEmpty').hidden = false;
@@ -768,17 +772,44 @@ function renderLists() {
   renderPeople();
 }
 
-// ---------- Tout le monde : tous les comptes créés ----------
+// ---------- Chercher quelqu'un par son pseudo ----------
+// La liste de tous les inscrits n'est jamais montrée : pour ajouter quelqu'un,
+// il faut connaître (au moins un bout de) son pseudo.
 function chatIdWith(uid) { return [me.uid, uid].sort().join('_'); }
+
+let found = [];         // résultats de la recherche (venus du serveur)
+let foundFor = '';      // ce qui avait été tapé pour ces résultats
+let findTimer = null;
+function searchText() { return $('addForm').username.value.trim().replace(/^@/, '').toLowerCase(); }
+
+function findPeople() {
+  clearTimeout(findTimer);
+  const q = searchText();
+  if (q.length < 2 || !/^[a-z0-9_.]+$/.test(q)) { found = []; foundFor = q; renderPeople(); return; }
+  findTimer = setTimeout(async () => {
+    try {
+      const res = await api.call('findPeople', { q });
+      if (searchText() !== q) return; // on a tapé autre chose entre-temps
+      found = res || [];
+      foundFor = q;
+      for (const p of found) if (p.avatar) avatars.set(p.uid, p.avatar);
+      renderPeople();
+    } catch (err) {
+      console.error(err);
+      if (searchText() === q) setMsg($('addMsg'), friendlyError(err));
+    }
+  }, 250);
+}
 
 function renderPeople() {
   const list = $('peopleList');
   if (!me) return;
   list.replaceChildren();
-  // Le champ "Chercher ou ajouter" sert aussi à filtrer la liste
-  const search = $('addForm').username.value.trim().toLowerCase();
-  const shown = people.filter((p) => p.username.toLowerCase().includes(search));
-  $('peopleCount').textContent = people.length ? `(${people.length})` : '';
+  const search = searchText();
+  const box = $('peopleBox');
+  box.hidden = !search;
+  if (!search) return;
+  const shown = foundFor === search ? found : [];
 
   for (const p of shown) {
     const c = chats.find((x) => x.id === chatIdWith(p.uid));
@@ -787,7 +818,7 @@ function renderPeople() {
     const av = document.createElement('span'); av.className = 'avatar'; paintAvatar(av, p.username, p.uid);
     if (c?.accepted && isOnline(p.uid)) { av.classList.add('online'); av.title = 'En ligne'; }
     const info = document.createElement('div'); info.className = 'info'; info.textContent = p.username;
-    const st = peopleStatus.get(p.uid);
+    const st = peopleStatus.get(p.uid) || p.status;
     if (st) info.append(mk('small', 'mood', st));
     li.append(av, info);
 
@@ -826,12 +857,16 @@ function renderPeople() {
 
   const empty = $('noPeople');
   empty.hidden = shown.length > 0;
-  empty.textContent = search
-    ? `Personne ne correspond à « ${search} ».`
-    : 'Personne d’autre ne s’est encore inscrit. Partage le site à tes amis !';
+  if (search.length < 2) empty.textContent = 'Tape au moins 2 lettres du pseudo.';
+  else if (!/^[a-z0-9_.]+$/.test(search)) empty.textContent = 'Un pseudo n’a que des lettres, des chiffres, _ ou .';
+  else if (foundFor !== search) empty.textContent = 'Recherche…';
+  else empty.textContent = `Personne ne s’appelle « ${search} ».`;
 }
 
-$('addForm').username.addEventListener('input', () => { setMsg($('addMsg'), ''); renderPeople(); });
+$('addForm').username.addEventListener('input', () => { setMsg($('addMsg'), ''); findPeople(); });
+$('addForm').username.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape' && e.target.value) { e.preventDefault(); e.target.value = ''; setMsg($('addMsg'), ''); findPeople(); }
+});
 
 // Envoie une demande d'ami (crée la conversation, en attente d'acceptation)
 async function sendRequest(uid) {
@@ -849,8 +884,14 @@ $('addForm').addEventListener('submit', async (e) => {
   if (name.toLowerCase() === me.username.toLowerCase()) return setMsg(msg, "C'est toi ça 😄");
 
   try {
-    const person = people.find((p) => p.username.toLowerCase() === name.toLowerCase());
-    if (!person) return setMsg(msg, `Personne ne s'appelle « ${name} ».`);
+    const person = [...people, ...found].find((p) => p.username.toLowerCase() === name.toLowerCase());
+    if (!person) {
+      // Pas dans les résultats : on demande au serveur avec le pseudo exact
+      try { await api.call('request', { name }); }
+      catch (err) { return setMsg(msg, err?.code === 'not-found' ? `Personne ne s'appelle « ${name} ».` : friendlyError(err)); }
+      input.value = ''; findPeople();
+      return setMsg(msg, `Demande envoyée à ${name} !`, true);
+    }
     const uid = person.uid;
     const chatId = chatIdWith(uid);
 
@@ -860,13 +901,13 @@ $('addForm').addEventListener('submit', async (e) => {
       if (existing.requestedBy === me.uid) return setMsg(msg, 'Demande déjà envoyée, attends sa réponse.', true);
       await acceptRequest(existing);
       input.value = '';
-      renderPeople();
+      findPeople();
       return setMsg(msg, 'Vous êtes maintenant amis !', true);
     }
 
     await sendRequest(uid);
     input.value = '';
-    renderPeople();
+    findPeople();
     setMsg(msg, `Demande envoyée à ${person.username} !`, true);
   } catch (err) {
     console.error(err);
@@ -2719,7 +2760,7 @@ function openNewGroup() {
   const msg = mk('p', 'msg');
   const body = [mk('h3', '', 'Nom du groupe'), nameInput, mk('h3', '', 'Qui ajouter ?')];
   if (picker.count) body.push(mk('p', 'settings-note', 'Coche les amis à ajouter. Tu pourras en ajouter d’autres plus tard.'), picker.el);
-  else body.push(mk('p', 'settings-note', 'Tu n’as pas encore d’amis à ajouter : crée le groupe quand même, et ajoute-les plus tard (ajoute-les d’abord dans « Tout le monde »).'));
+  else body.push(mk('p', 'settings-note', 'Tu n’as pas encore d’amis à ajouter : crée le groupe quand même, et ajoute-les plus tard (cherche d’abord leur pseudo dans la barre de recherche).'));
   body.push(msg);
 
   const cancel = mk('button', 'btn ghost small', 'Annuler'); cancel.type = 'button';
@@ -3587,7 +3628,7 @@ async function openBanned() {
   };
   const row = mk('div', 'inline-row'); row.append(input, go, wipe);
   const body = [
-    mk('p', 'settings-note', 'Bannir : le compte est déconnecté partout, ne peut plus se reconnecter et disparaît de « Tout le monde ». Tu peux le débannir plus tard.'),
+    mk('p', 'settings-note', 'Bannir : le compte est déconnecté partout, ne peut plus se reconnecter et on ne peut plus le trouver en cherchant son pseudo. Tu peux le débannir plus tard.'),
     mk('p', 'settings-note', 'Supprimer pour toujours : le compte et ses messages sont effacés, on ne peut pas revenir en arrière.'),
     row, mk('h3', '', 'Comptes bannis'),
   ];

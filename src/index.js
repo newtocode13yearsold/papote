@@ -557,9 +557,37 @@ export class Papote extends DurableObject {
     this.sendPerson(uid);
     return { avatar: ver };
   }
+  // Photo ou humeur changée : seuls ceux qui me connaissent déjà sont prévenus
   sendPerson(uid) {
     const u = this.one('SELECT uid, username, avatar, status FROM users WHERE uid = ?', uid);
-    if (u) this.sendAll({ t: 'person', person: u });
+    if (u) this.sendTo([uid, ...this.knowers(uid), ...this.adminUids()], { t: 'person', person: u });
+  }
+  // Ceux qui me connaissent : on a une conversation ensemble (même une demande d'ami ou un groupe),
+  // ou ils m'ont bloqué (pour pouvoir me débloquer)
+  knowers(uid) {
+    return this.all(
+      `SELECT m2.uid AS uid FROM members m1 JOIN members m2 ON m2.chat_id = m1.chat_id
+       WHERE m1.uid = ? AND m2.uid != ?
+       UNION SELECT uid FROM blocks WHERE other = ?`, uid, uid, uid,
+    ).map((r) => r.uid);
+  }
+  // Les comptes que JE connais (pas tous les inscrits : on trouve les autres en cherchant leur pseudo)
+  knownPeople(uid) {
+    return this.all(
+      `SELECT uid, username, avatar, status FROM users
+       WHERE uid != ? AND banned_at IS NULL AND (
+         uid IN (SELECT m2.uid FROM members m1 JOIN members m2 ON m2.chat_id = m1.chat_id WHERE m1.uid = ?)
+         OR uid IN (SELECT other FROM blocks WHERE uid = ?))
+       ORDER BY username_lower`, uid, uid, uid,
+    );
+  }
+  // Nouvelle conversation (demande d'ami, groupe) : chacun reçoit la photo et l'humeur des autres
+  introduce(chatId) {
+    const rows = this.all(
+      `SELECT u.uid, u.username, u.avatar, u.status FROM members m JOIN users u ON u.uid = m.uid
+       WHERE m.chat_id = ? AND u.banned_at IS NULL`, chatId,
+    );
+    for (const p of rows) this.sendTo(rows.filter((r) => r.uid !== p.uid).map((r) => r.uid), { t: 'person', person: p });
   }
 
   // Notification d'un nouveau message (sauf conversations en silencieux, sauf si on est mentionné)
@@ -810,7 +838,7 @@ export class Papote extends DurableObject {
       'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at, rules_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       uid, email, username, username.toLowerCase(), salt, hash, Date.now(), Date.now(),
     );
-    this.sendAll({ t: 'person', person: { uid, username, avatar: null } });
+    this.sendTo(this.adminUids(), { t: 'person', person: { uid, username, avatar: null } });
     return { uid, username, ...(await this.newSession(uid)) };
   }
 
@@ -876,7 +904,7 @@ export class Papote extends DurableObject {
       'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)',
       uid, email, username, username.toLowerCase(), salt, hash, Date.now(),
     );
-    this.sendAll({ t: 'person', person: { uid, username, avatar: null } });
+    this.sendTo(this.adminUids(), { t: 'person', person: { uid, username, avatar: null } });
     return { uid, username, ...(await this.newSession(uid)) };
   }
 
@@ -1261,7 +1289,7 @@ export class Papote extends DurableObject {
       nicks: this.nicksOf(uid),
       scheduled: this.scheduledOf(uid),
       chats: this.chatsFor(uid),
-      people: this.all('SELECT uid, username, avatar, status FROM users WHERE uid != ? AND banned_at IS NULL ORDER BY username_lower LIMIT 2000', uid),
+      people: this.knownPeople(uid), // seulement ceux que je connais déjà
       status,
       pushKey: this.vapid?.pub || null,
       notifOff: !!u.notif_off, // notifications coupées (pour tout le compte)
@@ -1637,7 +1665,7 @@ const OPS = {
   },
 
   // L'admin : bannir (ou débannir) un compte. Banni = déconnecté partout, ne peut plus se reconnecter,
-  // n'apparaît plus dans « Tout le monde ». Ses messages restent (ils servent de preuve).
+  // n'apparaît plus quand on cherche son pseudo. Ses messages restent (ils servent de preuve).
   adminBan(uid, { other, username, banned }) {
     must(this.isAdmin(uid));
     const u = typeof username === 'string'
@@ -1713,6 +1741,22 @@ const OPS = {
     this.sql.exec('UPDATE users SET prefs = ? WHERE uid = ?', JSON.stringify(clean), uid);
   },
 
+  // Chercher quelqu'un par son pseudo (au moins 2 lettres, 10 résultats au plus) :
+  // la liste de tous les inscrits n'est jamais montrée
+  findPeople(uid, { q }) {
+    q = typeof q === 'string' ? q.trim().replace(/^@/, '').toLowerCase() : '';
+    must(/^[a-z0-9_.]{2,20}$/.test(q), 'invalid');
+    must(this.hit(`find:${uid}`, 300, HOUR), 'too-many');
+    const like = q.replace(/[\\%_]/g, (ch) => '\\' + ch);
+    return this.all(
+      `SELECT uid, username, avatar, status FROM users
+       WHERE username_lower LIKE ? ESCAPE '\\' AND uid != ? AND banned_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.uid = users.uid AND b.other = ?)
+       ORDER BY (username_lower = ?) DESC, (username_lower LIKE ? ESCAPE '\\') DESC, username_lower
+       LIMIT 10`, `%${like}%`, uid, uid, q, `${like}%`,
+    );
+  },
+
   // Demande d'ami (avec l'uid ou le pseudo)
   request(uid, { to, name }) {
     let other = null;
@@ -1737,6 +1781,7 @@ const OPS = {
       id, uid, now, now,
     );
     this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?), (?, ?)', id, uid, id, other.uid);
+    this.introduce(id);
     this.pushChat(id);
     const me = this.one('SELECT username FROM users WHERE uid = ?', uid);
     this.notify([other.uid], { title: 'Nouvelle demande d’ami', body: `${me?.username || '?'} veut être ton ami`, tag: 'requests' });
@@ -1778,6 +1823,7 @@ const OPS = {
       id, title, uid, now, now,
     );
     for (const m of [uid, ...list]) this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?)', id, m);
+    this.introduce(id);
     this.pushChat(id);
     return { chatId: id };
   },
@@ -1802,6 +1848,7 @@ const OPS = {
     must(current.size + add.length <= GROUP_MAX, 'too-many-members');
     must(add.every((m) => this.areFriends(uid, m)), 'not-friends');
     for (const m of add) this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?)', chatId, m);
+    this.introduce(chatId);
     this.pushChat(chatId);
   },
 

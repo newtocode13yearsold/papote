@@ -102,7 +102,7 @@ async function ban(u, banned) {
     const okd = await ask({
       icon: '⛔', title: `Bannir ${u.username} ?`, ok: 'Bannir', danger: true,
       text: [
-        `${u.username} sera déconnecté partout et ne pourra plus se reconnecter. Son compte disparaît de « Tout le monde ».`,
+        `${u.username} sera déconnecté partout et ne pourra plus se reconnecter. On ne peut plus le trouver en cherchant son pseudo.`,
         'Ses messages restent (ils peuvent servir de preuve). Tu pourras le débannir plus tard.',
       ],
     });

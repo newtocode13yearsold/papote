@@ -142,10 +142,14 @@
         <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </a>
       <form id="addForm" class="add-friend">
-        <input type="text" name="username" placeholder="Chercher ou ajouter un pseudo" maxlength="20" autocomplete="off" aria-label="Pseudo de ton ami">
+        <input type="text" name="username" placeholder="🔍 Chercher le pseudo d’un ami" maxlength="20" autocomplete="off" aria-label="Chercher le pseudo d’un ami" enterkeyhint="search">
         <button class="btn primary small" type="submit">Ajouter</button>
       </form>
       <p id="addMsg" class="msg small-msg" role="status"></p>
+      <section id="peopleBox" class="people-results" hidden>
+        <ul id="peopleList" class="list"></ul>
+        <p id="noPeople" class="empty" hidden></p>
+      </section>
 
       <div id="notifBanner" class="notif-banner" hidden>
         <svg viewBox="0 0 24 24"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/></svg>
@@ -178,14 +182,9 @@
           </button>
         </div>
         <ul id="friendsList" class="list"></ul>
-        <p id="noFriends" class="empty">Tu n'as pas encore d'amis ici. Ajoute-les avec leur pseudo juste au-dessus, ou dans « Tout le monde » plus bas. Ensuite tu pourras créer un groupe pour discuter à plusieurs.</p>
+        <p id="noFriends" class="empty">Tu n'as pas encore d'amis ici. Cherche leur pseudo dans la barre de recherche juste au-dessus pour les ajouter. Ensuite tu pourras créer un groupe pour discuter à plusieurs.</p>
       </section>
 
-      <section>
-        <h3>Tout le monde <span id="peopleCount"></span></h3>
-        <ul id="peopleList" class="list"></ul>
-        <p id="noPeople" class="empty" hidden></p>
-      </section>
     </aside>
 
     <section class="chat" id="chat">
