@@ -40,6 +40,10 @@
           <svg viewBox="0 0 24 24"><path d="M3 11l9-7 9 7v9a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/></svg>
           <span>Accueil</span>
         </button>
+        <button class="adm-tab" type="button" role="tab" data-tab="stats">
+          <svg viewBox="0 0 24 24"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg>
+          <span>Stats</span>
+        </button>
         <button class="adm-tab" type="button" role="tab" data-tab="reports">
           <svg viewBox="0 0 24 24"><path d="M5 21V4M5 4h11l-2 4 2 4H5"/></svg>
           <span>Signalements</span>
@@ -89,6 +93,17 @@
             <ul class="adm-mini" id="onlineUsers"></ul>
           </div>
         </div>
+      </section>
+
+      <!-- Statistiques -->
+      <section class="adm-view" id="view-stats" hidden>
+        <header class="adm-head">
+          <div>
+            <h1>Statistiques</h1>
+            <p class="adm-sub">Que des chiffres : jamais le texte des messages, ni qui écrit à qui. Les messages effacés ou disparus comptent quand même.</p>
+          </div>
+        </header>
+        <div id="statsBody"><div class="spinner" aria-label="Chargement"></div></div>
       </section>
 
       <!-- Signalements -->
@@ -181,6 +196,7 @@
   <div class="adm-menu" id="userMenu" role="menu" hidden></div>
 
   <div class="adm-toasts" id="toasts" aria-live="polite"></div>
+  <div class="st-tip" id="tip" role="tooltip" hidden></div>
 
   <script type="module" src="admin.js"></script>
 </body>

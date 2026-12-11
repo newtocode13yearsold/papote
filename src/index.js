@@ -283,6 +283,42 @@ export class Papote extends DurableObject {
     s.exec(`CREATE TABLE IF NOT EXISTS evidence (blob_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, at INTEGER NOT NULL)`);
     // Photos "à voir une fois" déjà vues : gardées encore 7 jours (cachées), pour pouvoir les signaler
     s.exec(`CREATE TABLE IF NOT EXISTS once_purge (blob_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, at INTEGER NOT NULL)`);
+    // Statistiques de l'admin : combien de messages envoyés, heure par heure et par sorte.
+    // Juste des chiffres (jamais le texte ni qui écrit à qui), et ils restent même quand
+    // les messages sont effacés ou disparaissent (messages éphémères).
+    s.exec(`CREATE TABLE IF NOT EXISTS tally (
+      hour INTEGER NOT NULL, kind TEXT NOT NULL, grp INTEGER NOT NULL,
+      n INTEGER NOT NULL DEFAULT 0, replies INTEGER NOT NULL DEFAULT 0, fwds INTEGER NOT NULL DEFAULT 0,
+      PRIMARY KEY (hour, kind, grp)
+    )`);
+    // La première fois : on compte les messages qui existent déjà
+    if (!this.one(`SELECT 1 AS x FROM meta WHERE key = 'tally'`)) {
+      s.exec(`INSERT OR REPLACE INTO tally (hour, kind, grp, n, replies, fwds)
+        SELECT m.at / ${HOUR},
+          CASE WHEN m.deleted = 1 THEN 'gone' WHEN b.kind = 'image' THEN 'photo' WHEN b.kind = 'voice' THEN 'voice'
+            WHEN m.blob_id IS NOT NULL THEN 'file' WHEN m.gif IS NOT NULL THEN 'gif' WHEN m.sticker IS NOT NULL THEN 'sticker'
+            WHEN m.poll IS NOT NULL THEN 'poll' ELSE 'text' END,
+          COALESCE(c.is_group, 0), COUNT(*), SUM(m.reply_id IS NOT NULL), SUM(m.fwd)
+        FROM messages m LEFT JOIN blobs b ON b.id = m.blob_id LEFT JOIN chats c ON c.id = m.chat_id
+        GROUP BY 1, 2, 3`);
+      s.exec(`INSERT INTO meta (key, value) VALUES ('tally', '1')`);
+    }
+  }
+
+  // Compter un message envoyé (pour les statistiques de l'admin)
+  tallyAdd(at, kind, grp, reply = false, fwd = false) {
+    this.sql.exec(
+      `INSERT INTO tally (hour, kind, grp, n, replies, fwds) VALUES (?, ?, ?, 1, ?, ?)
+       ON CONFLICT (hour, kind, grp) DO UPDATE SET n = n + 1, replies = replies + excluded.replies, fwds = fwds + excluded.fwds`,
+      Math.floor(at / HOUR), kind, grp ? 1 : 0, reply ? 1 : 0, fwd ? 1 : 0,
+    );
+  }
+  tallyKind(row) {
+    if (row.blob_id) return row.kind === 'image' ? 'photo' : row.kind === 'voice' ? 'voice' : 'file';
+    if (row.gif) return 'gif';
+    if (row.sticker) return 'sticker';
+    if (row.poll) return 'poll';
+    return 'text';
   }
 
   addColumn(table, col, def) {
@@ -1023,6 +1059,7 @@ export class Papote extends DurableObject {
         m.id, chatId, from, String(m.text || '').slice(0, 4000), num(m.at, Date.now()), blobId,
         r ? r.id : null, r ? uidOf.get(r.from) || null : null, r ? cut(String(r.text || ''), 140) : null,
       );
+      this.tallyAdd(num(m.at, Date.now()), blobId ? 'photo' : 'text', this.chatRow(chatId)?.is_group, !!r);
       for (const [f, emoji] of Object.entries(m.reactions || {})) {
         const uid = uidOf.get(f);
         if (uid && typeof emoji === 'string' && emoji.length <= 16) {
@@ -1727,6 +1764,68 @@ const OPS = {
       },
     };
   },
+  // L'admin : les statistiques. Seulement des chiffres : jamais le texte des messages,
+  // ni les noms des groupes, ni qui écrit à qui.
+  // from : début de la période choisie (0 = depuis le début).
+  adminStats(uid, { from } = {}) {
+    must(this.isAdmin(uid));
+    from = Number.isFinite(Number(from)) && Number(from) > 0 ? Math.floor(Number(from)) : 0;
+    const fromHour = Math.floor(from / HOUR);
+    const count = (sql, ...a) => this.one(sql, ...a)?.n || 0;
+    // Messages heure par heure, depuis le début : [heure, nombre] (la page fait les jours, mois, records…)
+    const hours = this.all('SELECT hour, SUM(n) AS n FROM tally GROUP BY hour ORDER BY hour').map((r) => [r.hour, r.n]);
+    // Les sortes de messages pendant la période
+    const kinds = {};
+    let replies = 0, fwds = 0, inGroups = 0, inPrivate = 0;
+    for (const r of this.all('SELECT kind, grp, SUM(n) AS n, SUM(replies) AS rp, SUM(fwds) AS fw FROM tally WHERE hour >= ? GROUP BY kind, grp', fromHour)) {
+      kinds[r.kind] = (kinds[r.kind] || 0) + r.n;
+      replies += r.rp; fwds += r.fw;
+      if (r.grp) inGroups += r.n; else inPrivate += r.n;
+    }
+    // Ceux qui écrivent le plus pendant la période (messages encore là)
+    const top = this.all(
+      `SELECT m.from_uid AS uid, u.username, COUNT(*) AS n FROM messages m JOIN users u ON u.uid = m.from_uid
+       WHERE m.at >= ? GROUP BY m.from_uid ORDER BY n DESC LIMIT 10`, from,
+    );
+    const groupSizes = this.all(
+      `SELECT COUNT(m.uid) AS n FROM chats c JOIN members m ON m.chat_id = c.id WHERE c.is_group = 1 GROUP BY c.id`,
+    ).map((r) => r.n);
+    const reasons = {};
+    for (const r of this.all('SELECT reason, COUNT(DISTINCT msg_id) AS n FROM reports GROUP BY reason')) reasons[r.reason] = r.n;
+    return {
+      now: Date.now(),
+      hours,
+      period: {
+        kinds, replies, fwds, inGroups, inPrivate, top,
+        senders: count('SELECT COUNT(DISTINCT from_uid) AS n FROM messages WHERE at >= ?', from),
+        chats: count('SELECT COUNT(DISTINCT chat_id) AS n FROM messages WHERE at >= ?', from),
+        photosSent: count(`SELECT COUNT(*) AS n FROM blobs WHERE at >= ? AND kind = 'image'`, from),
+      },
+      all: {
+        privateChats: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 0 AND accepted = 1'),
+        requests: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 0 AND accepted = 0'),
+        groups: groupSizes.length,
+        groupAvg: groupSizes.length ? groupSizes.reduce((a, b) => a + b, 0) / groupSizes.length : 0,
+        groupMax: groupSizes.length ? Math.max(...groupSizes) : 0,
+        reactions: count('SELECT COUNT(*) AS n FROM reactions'),
+        emojis: this.all('SELECT emoji, COUNT(*) AS n FROM reactions GROUP BY emoji ORDER BY n DESC LIMIT 8'),
+        votes: count('SELECT COUNT(*) AS n FROM votes'),
+        stars: count('SELECT COUNT(*) AS n FROM stars'),
+        stickers: count('SELECT COUNT(*) AS n FROM stickers WHERE removed = 0'),
+        blocks: count('SELECT COUNT(*) AS n FROM blocks'),
+        scheduled: count('SELECT COUNT(*) AS n FROM scheduled'),
+        storage: count('SELECT COALESCE(SUM(size), 0) AS n FROM blobs'),
+        files: count('SELECT COUNT(*) AS n FROM blobs'),
+        stored: count('SELECT COUNT(*) AS n FROM messages WHERE deleted = 0'),
+        avatars: count('SELECT COUNT(*) AS n FROM users WHERE avatar IS NOT NULL AND banned_at IS NULL'),
+        notifOff: count('SELECT COUNT(*) AS n FROM users WHERE notif_off = 1 AND banned_at IS NULL'),
+        devices: count('SELECT COUNT(*) AS n FROM push_subs'),
+        withStatus: count(`SELECT COUNT(*) AS n FROM users WHERE status IS NOT NULL AND status <> '' AND banned_at IS NULL`),
+        reports: count('SELECT COUNT(DISTINCT msg_id) AS n FROM reports'),
+        reasons,
+      },
+    };
+  },
   adminBanned(uid) {
     must(this.isAdmin(uid));
     return this.bannedList();
@@ -1971,6 +2070,7 @@ const OPS = {
     );
     if (b) this.sql.exec('UPDATE blobs SET used = 1 WHERE id = ?', b.id);
     const row = this.one(this.msgSelect('m.id = ?'), mid);
+    this.tallyAdd(now, this.tallyKind(row), c.is_group, !!reply);
     const last = this.labelOf(row) || cut(text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, chatId);
     if (expires) this.scheduleExpiry();
@@ -2020,6 +2120,7 @@ const OPS = {
       mid, to, uid, r.text, now, blobId, r.gif, r.sticker, r.poll, expires,
     );
     const row = this.one(this.msgSelect('m.id = ?'), mid);
+    this.tallyAdd(now, this.tallyKind(row), c.is_group, false, true);
     const last = this.labelOf(row) || cut(r.text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, to);
     if (expires) this.scheduleExpiry();

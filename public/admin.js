@@ -240,7 +240,7 @@ function renderHome() {
     ['👥', s.users, 'comptes', `+${s.newWeek} cette semaine`, () => { filter = 'all'; show('users'); }],
     ['🟢', s.online, 'en ligne', 'maintenant', () => { filter = 'online'; show('users'); }],
     ['☀️', s.activeToday, 'actifs', 'dans les dernières 24 h'],
-    ['💬', s.messagesToday, 'messages', 'dans les dernières 24 h'],
+    ['💬', s.messagesToday, 'messages', 'dans les dernières 24 h · voir les stats', () => show('stats')],
     ['👪', s.groups, 'groupes', ''],
     ['🚩', s.reports, 'à traiter', `${s.reportsDone} déjà traités`, () => show('reports'), s.reports ? 'hot' : ''],
     ['⛔', s.banned, 'bannis', '', () => { filter = 'banned'; show('users'); }],
@@ -392,6 +392,425 @@ function render() {
   if (tab === 'home') renderHome();
   if (tab === 'users') renderUsers();
   if (tab === 'reports') renderReports();
+  if (tab === 'stats') renderStats();
+}
+
+// ---------- Statistiques ----------
+const HOUR = 3600 * 1000;
+const DAYMS = 24 * HOUR;
+const nf = (n) => Math.round(n).toLocaleString('fr-FR');
+const nf1 = (n) => n.toLocaleString('fr-FR', { maximumFractionDigits: 1 });
+const pl = (n, one, many) => `${nf(n)} ${n > 1 ? many : one}`;
+const PERIODS = [
+  ['day', 'Aujourd’hui'], ['week', '7 jours'], ['month', '30 jours'], ['year', '12 mois'], ['all', 'Depuis le début'],
+];
+const KINDS = [
+  ['text', '💬', 'Texte'], ['photo', '📷', 'Photos'], ['voice', '🎤', 'Vocaux'], ['file', '📎', 'Fichiers'],
+  ['gif', '🎞️', 'GIF'], ['sticker', '🎨', 'Stickers'], ['poll', '📊', 'Sondages'], ['gone', '🗑️', 'Effacés pour tous'],
+];
+const WEEKDAYS = ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'];
+let stats = null;
+let period = 'week';
+let statsLoading = null;
+
+const midnight = (t) => { const d = new Date(t); d.setHours(0, 0, 0, 0); return d.getTime(); };
+const addDays = (t, n) => { const d = new Date(t); d.setDate(d.getDate() + n); return d.getTime(); };
+const monthStart = (t, add = 0) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + add, 1).getTime(); };
+const monthNo = (t) => { const d = new Date(t); return d.getFullYear() * 12 + d.getMonth(); };
+const dayNo = (t) => Math.round((midnight(t) - midnight(0)) / DAYMS);
+const fmtDay = (t, o = {}) => new Date(t).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short', ...o });
+const fmtMonth = (t, year) => new Date(t).toLocaleDateString('fr-FR', { month: year ? 'short' : 'long', ...(year ? { year: '2-digit' } : {}) });
+
+function periodFrom(p, now = Date.now()) {
+  const today = midnight(now);
+  if (p === 'day') return today;
+  if (p === 'week') return addDays(today, -6);
+  if (p === 'month') return addDays(today, -29);
+  if (p === 'year') return monthStart(now, -11);
+  return 0;
+}
+
+async function loadStats() {
+  if (statsLoading) return statsLoading;
+  const want = period;
+  statsLoading = (async () => {
+    try {
+      const s = await api.call('adminStats', { from: periodFrom(want) });
+      if (want === period) { stats = s; if (tab === 'stats') renderStats(); }
+    } finally { statsLoading = null; }
+  })();
+  return statsLoading;
+}
+
+// Une infobulle pour les barres et les cases
+const tip = $('tip');
+function tipFor(el, text) {
+  el.dataset.tip = text;
+  el.setAttribute('aria-label', text);
+  el.tabIndex = 0;
+}
+function showTip(el) {
+  if (!el?.dataset.tip) { tip.hidden = true; return; }
+  tip.textContent = el.dataset.tip;
+  tip.hidden = false;
+  const r = el.getBoundingClientRect();
+  const w = tip.offsetWidth, h = tip.offsetHeight;
+  tip.style.left = Math.max(8, Math.min(r.left + r.width / 2 - w / 2, innerWidth - w - 8)) + 'px';
+  tip.style.top = (r.top - h - 8 < 8 ? r.bottom + 8 : r.top - h - 8) + 'px';
+}
+document.addEventListener('pointerover', (e) => showTip(e.target.closest?.('[data-tip]')));
+document.addEventListener('focusin', (e) => showTip(e.target.closest?.('[data-tip]')));
+addEventListener('scroll', () => { tip.hidden = true; }, true);
+
+function panel(title, sub, ...kids) {
+  const p = mk('section', 'adm-panel st-panel');
+  const h = mk('div', 'st-panel-head');
+  h.append(mk('h2', '', title));
+  if (sub) h.append(mk('span', 'adm-muted st-panel-sub', sub));
+  p.append(h, ...kids);
+  return p;
+}
+
+function tile(icon, n, label, sub, cls = '') {
+  const c = mk('div', 'adm-stat st-tile ' + cls);
+  c.append(mk('span', 'adm-stat-icon', icon), mk('strong', 'adm-stat-n', typeof n === 'number' ? nf(n) : n), mk('span', 'adm-stat-label', label));
+  if (sub) c.append(typeof sub === 'string' ? mk('span', 'adm-stat-sub', sub) : sub);
+  return c;
+}
+
+function trend(now, before) {
+  if (!before && !now) return mk('span', 'adm-stat-sub', 'pareil qu’avant');
+  if (!before) return mk('span', 'adm-stat-sub st-up', '▲ nouveau');
+  const pct = Math.round(((now - before) / before) * 100);
+  if (pct === 0) return mk('span', 'adm-stat-sub', '= pareil qu’avant');
+  return mk('span', 'adm-stat-sub ' + (pct > 0 ? 'st-up' : 'st-down'), `${pct > 0 ? '▲ +' : '▼ '}${pct} % vs avant`);
+}
+
+// Un graphique en barres : [{ label, tip, n }]
+function barChart(buckets, { every = 1, unit = 'message', units = 'messages' } = {}) {
+  const top = Math.max(0, ...buckets.map((b) => b.n));
+  const max = Math.max(1, top);
+  const wrap = mk('div', 'st-chart');
+  const axis = mk('div', 'st-axis');
+  axis.append(mk('span', '', top ? nf(max) : ''), mk('span', '', top && max % 2 === 0 ? nf(max / 2) : ''), mk('span', '', '0'));
+  const plot = mk('div', 'st-plot');
+  plot.style.setProperty('--cols', buckets.length);
+  for (const [i, b] of buckets.entries()) {
+    const col = mk('div', 'st-col' + (b.now ? ' now' : ''));
+    const bar = mk('div', 'st-bar');
+    bar.style.height = b.n ? Math.max(2, (b.n / max) * 100) + '%' : '0';
+    col.append(bar);
+    tipFor(col, `${b.tip} · ${pl(b.n, unit, units)}`);
+    const lab = mk('span', 'st-x', i % every === 0 ? b.label : '');
+    col.append(lab);
+    plot.append(col);
+  }
+  wrap.append(axis, plot);
+  return wrap;
+}
+
+function timeline(hours, p, now) {
+  const from = periodFrom(p, now);
+  let buckets = [];
+  let every = 1;
+  if (p === 'day') {
+    const nowH = new Date(now).getHours();
+    buckets = Array.from({ length: 24 }, (_, h) => ({ label: `${h} h`, tip: `De ${h} h à ${h + 1} h`, n: 0, now: h === nowH }));
+    for (const [h, n] of hours) if (h * HOUR >= from) buckets[new Date(h * HOUR).getHours()].n += n;
+    every = 3;
+  } else if (p === 'week' || p === 'month') {
+    const days = p === 'week' ? 7 : 30;
+    const d0 = dayNo(from);
+    buckets = Array.from({ length: days }, (_, i) => {
+      const t = addDays(from, i);
+      return {
+        label: p === 'week' ? new Date(t).toLocaleDateString('fr-FR', { weekday: 'short' }) : fmtDay(t),
+        tip: new Date(t).toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }),
+        n: 0, now: i === days - 1,
+      };
+    });
+    for (const [h, n] of hours) { const i = dayNo(h * HOUR) - d0; if (i >= 0 && i < days) buckets[i].n += n; }
+    every = p === 'week' ? 1 : 5;
+  } else {
+    const start = p === 'year' ? from : monthStart(hours.length ? hours[0][0] * HOUR : now);
+    const m0 = monthNo(start);
+    const count = monthNo(now) - m0 + 1;
+    const showYear = p === 'all' || new Date(start).getFullYear() !== new Date(now).getFullYear();
+    buckets = Array.from({ length: count }, (_, i) => {
+      const t = monthStart(start, i);
+      return { label: fmtMonth(t, showYear), tip: new Date(t).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }), n: 0, now: i === count - 1 };
+    });
+    for (const [h, n] of hours) { const i = monthNo(h * HOUR) - m0; if (i >= 0 && i < count) buckets[i].n += n; }
+    every = count > 14 ? Math.ceil(count / 8) : 1;
+  }
+  return barChart(buckets, { every });
+}
+
+// Jour de la semaine × heure
+function heatmap(hours, from) {
+  const grid = Array.from({ length: 7 }, () => Array(24).fill(0));
+  for (const [h, n] of hours) {
+    if (h * HOUR < from) continue;
+    const d = new Date(h * HOUR);
+    grid[(d.getDay() + 6) % 7][d.getHours()] += n;
+  }
+  const max = Math.max(1, ...grid.flat());
+  const box = mk('div', 'st-heat');
+  box.append(mk('span'));
+  for (let h = 0; h < 24; h++) box.append(mk('span', 'st-heat-x', h % 3 === 0 ? `${h}h` : ''));
+  grid.forEach((row, d) => {
+    box.append(mk('span', 'st-heat-y', WEEKDAYS[d].slice(0, 3) + '.'));
+    row.forEach((n, h) => {
+      const c = mk('span', 'st-cell');
+      const lvl = n ? Math.ceil((n / max) * 5) : 0;
+      c.dataset.lvl = lvl;
+      tipFor(c, `${WEEKDAYS[d]}, ${h} h – ${h + 1} h · ${pl(n, 'message', 'messages')}`);
+      box.append(c);
+    });
+  });
+  const legend = mk('div', 'st-heat-legend');
+  legend.append(mk('span', 'adm-muted', 'Moins'));
+  for (let l = 0; l <= 5; l++) { const s = mk('span', 'st-cell'); s.dataset.lvl = l; legend.append(s); }
+  legend.append(mk('span', 'adm-muted', 'Plus'));
+  const wrap = mk('div', 'st-heat-wrap');
+  wrap.append(box, legend);
+  return wrap;
+}
+
+// Barres horizontales : [{ icon, label, n }]
+function hbars(rows, total) {
+  const list = mk('div', 'st-hbars');
+  const max = Math.max(1, ...rows.map((r) => r.n));
+  for (const r of rows) {
+    const line = mk('div', 'st-hbar');
+    const name = mk('span', 'st-hbar-name');
+    if (r.icon) name.append(mk('span', 'st-hbar-icon', r.icon));
+    name.append(r.label);
+    const track = mk('span', 'st-hbar-track');
+    const fill = mk('span', 'st-hbar-fill');
+    fill.style.width = r.n ? Math.max(1.5, (r.n / max) * 100) + '%' : '0';
+    track.append(fill);
+    const val = mk('span', 'st-hbar-n', nf(r.n));
+    if (total) val.append(mk('small', 'adm-muted', ` ${Math.round((r.n / total) * 100)} %`));
+    line.append(name, track, val);
+    list.append(line);
+  }
+  return list;
+}
+
+function records(hours, now) {
+  if (!hours.length) return mk('p', 'adm-muted', 'Pas encore de messages.');
+  const byDay = new Map();
+  const byMonth = new Map();
+  const byHour = Array(24).fill(0);
+  const byWeekday = Array(7).fill(0);
+  let total = 0;
+  for (const [h, n] of hours) {
+    const t = h * HOUR;
+    const d = new Date(t);
+    total += n;
+    const dk = dayNo(t);
+    byDay.set(dk, (byDay.get(dk) || 0) + n);
+    const mk_ = monthNo(t);
+    byMonth.set(mk_, (byMonth.get(mk_) || 0) + n);
+    byHour[d.getHours()] += n;
+    byWeekday[(d.getDay() + 6) % 7] += n;
+  }
+  const best = (m) => [...m.entries()].reduce((a, b) => (b[1] > a[1] ? b : a));
+  const [bestDay, bestDayN] = best(byDay);
+  const [bestMonth, bestMonthN] = best(byMonth);
+  const topHour = byHour.indexOf(Math.max(...byHour));
+  const topWd = byWeekday.indexOf(Math.max(...byWeekday));
+  const days = [...byDay.keys()].sort((a, b) => a - b);
+  let longest = 1, run = 1;
+  for (let i = 1; i < days.length; i++) {
+    run = days[i] === days[i - 1] + 1 ? run + 1 : 1;
+    longest = Math.max(longest, run);
+  }
+  const today = dayNo(now);
+  let current = 0;
+  for (let d = byDay.has(today) ? today : today - 1; byDay.has(d); d--) current++;
+  const first = hours[0][0] * HOUR;
+  const span = Math.max(1, dayNo(now) - dayNo(first) + 1);
+  const dayT = (k) => midnight(0) + k * DAYMS + 12 * HOUR; // midi de ce jour-là
+  const monthT = (k) => new Date(Math.floor(k / 12), k % 12, 1).getTime();
+  const box = mk('div', 'adm-stats st-records');
+  box.append(
+    tile('🏆', bestDayN, 'record en un jour', fmtDay(dayT(bestDay), { year: 'numeric', weekday: 'long' })),
+    tile('📅', bestMonthN, 'record en un mois', new Date(monthT(bestMonth)).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })),
+    tile('⏰', `${topHour} h`, 'l’heure où on écrit le plus', `${nf(byHour[topHour])} messages entre ${topHour} h et ${topHour + 1} h`),
+    tile('🗓️', WEEKDAYS[topWd], 'le jour le plus bavard', `${Math.round((byWeekday[topWd] / total) * 100)} % des messages`),
+    tile('🔥', current, current > 1 ? 'jours de suite' : 'jour de suite', current ? 'avec au moins un message (en cours)' : 'personne n’a écrit aujourd’hui ni hier'),
+    tile('🥇', longest, 'jours de suite (record)', 'sans un seul jour sans message'),
+    tile('📈', nf1(total / span), 'messages par jour', 'en moyenne depuis le début'),
+    tile('🐣', fmtDay(first, { year: 'numeric' }), 'premier message', `il y a ${pl(span, 'jour', 'jours')}`),
+  );
+  return box;
+}
+
+function renderStats() {
+  const body = $('statsBody');
+  if (!stats || !data) { body.replaceChildren(mk('div', 'spinner')); return; }
+  const s = stats;
+  const now = s.now;
+  const hours = s.hours;
+  const sumFrom = (a, b = Infinity) => hours.reduce((t, [h, n]) => (h * HOUR >= a && h * HOUR < b ? t + n : t), 0);
+  const today = midnight(now);
+  const all = sumFrom(0);
+
+  // 1) Les messages, pour chaque durée
+  const totals = mk('div', 'adm-stats st-totals');
+  const yesterday = sumFrom(addDays(today, -1), today);
+  const todayN = sumFrom(today);
+  const lastWeek = sumFrom(addDays(today, -6));
+  const lastMonth = sumFrom(addDays(today, -29));
+  const yearStart = new Date(new Date(now).getFullYear(), 0, 1).getTime();
+  totals.append(
+    tile('☀️', todayN, 'aujourd’hui', `hier : ${nf(yesterday)}`),
+    tile('📆', lastWeek, '7 derniers jours', `${nf1(lastWeek / 7)} par jour`),
+    tile('🗓️', lastMonth, '30 derniers jours', `${nf1(lastMonth / 30)} par jour`),
+    tile('🎆', sumFrom(yearStart), `en ${new Date(now).getFullYear()}`, 'depuis le 1er janvier'),
+    tile('📅', sumFrom(addDays(today, -364)), '12 derniers mois', ''),
+    tile('💬', all, 'depuis le début', `${nf(s.all.stored)} encore gardés`, 'st-big'),
+  );
+
+  // 2) La période choisie
+  const from = periodFrom(period, now);
+  const chips = mk('div', 'adm-filters st-periods');
+  chips.setAttribute('role', 'group');
+  chips.setAttribute('aria-label', 'Période');
+  for (const [k, label] of PERIODS) {
+    const b = mk('button', 'chip' + (k === period ? ' on' : ''), label); b.type = 'button';
+    b.setAttribute('aria-pressed', k === period);
+    b.onclick = () => { if (period === k) return; period = k; stats = { ...stats, period: null }; renderStats(); loadStats().catch(() => toast(errText({}), 'bad')); };
+    chips.append(b);
+  }
+  const pName = PERIODS.find(([k]) => k === period)[1].toLowerCase();
+  const inPeriod = sumFrom(from);
+  const daysIn = Math.max(1, Math.ceil((now - (from || midnight(hours[0]?.[0] * HOUR || now))) / DAYMS));
+  const prev = from ? sumFrom(from - (now - from), from) : null;
+  const newUsers = data.users.filter((u) => u.createdAt >= from).length;
+  const prevUsers = from ? data.users.filter((u) => u.createdAt >= from - (now - from) && u.createdAt < from).length : null;
+  const p = s.period;
+  const kpis = mk('div', 'adm-stats st-kpis');
+  kpis.append(
+    tile('💬', inPeriod, 'messages', prev == null ? 'depuis le début' : trend(inPeriod, prev)),
+    tile('📈', period === 'day' ? nf1(inPeriod / Math.max(1, (now - from) / HOUR)) : nf1(inPeriod / daysIn), period === 'day' ? 'par heure' : 'par jour', 'en moyenne'),
+    tile('✍️', p ? p.senders : '…', 'personnes ont écrit', p ? `sur ${nf(data.stats.users)} comptes` : ''),
+    tile('🗨️', p ? p.chats : '…', 'conversations actives', 'au moins un message'),
+    tile('🐣', newUsers, period === 'all' ? 'comptes créés' : 'nouveaux comptes', prevUsers == null ? '' : trend(newUsers, prevUsers)),
+  );
+
+  const parts = [];
+  parts.push(panel('Messages envoyés', 'Depuis toujours, y compris les messages effacés ou éphémères', totals));
+  const periodHead = mk('div', 'st-period-head');
+  periodHead.append(mk('h2', '', 'Sur une période'), chips);
+  parts.push(periodHead, kpis);
+  parts.push(panel('Messages dans le temps', pName, timeline(hours, period, now)));
+
+  if (p) {
+    const kTotal = Object.values(p.kinds).reduce((a, b) => a + b, 0);
+    const kindRows = KINDS.map(([k, icon, label]) => ({ icon, label, n: p.kinds[k] || 0 })).filter((r) => r.n || ['text', 'photo'].includes(r.label));
+    const split = mk('div', 'st-split');
+    const bar = mk('div', 'st-split-bar');
+    const g = kTotal ? (p.inGroups / kTotal) * 100 : 0;
+    const a = mk('span', 'st-split-a'); a.style.width = (kTotal ? 100 - g : 50) + '%';
+    const b2 = mk('span', 'st-split-b'); b2.style.width = (kTotal ? g : 50) + '%';
+    tipFor(a, `Seul à seul · ${nf(p.inPrivate)} messages`);
+    tipFor(b2, `En groupe · ${nf(p.inGroups)} messages`);
+    bar.append(a, b2);
+    const leg = mk('div', 'st-legend');
+    const li = (cls, label, n) => { const x = mk('span', 'st-leg'); x.append(mk('i', cls), `${label} `, mk('b', '', nf(n)), mk('small', 'adm-muted', kTotal ? ` · ${Math.round((n / kTotal) * 100)} %` : '')); return x; };
+    leg.append(li('st-split-a', 'Seul à seul', p.inPrivate), li('st-split-b', 'En groupe', p.inGroups));
+    split.append(bar, leg);
+    const extra = mk('div', 'st-extra');
+    extra.append(
+      mk('span', '', `↩️ ${pl(p.replies, 'réponse', 'réponses')} à un message`),
+      mk('span', '', `↪️ ${pl(p.fwds, 'message transféré', 'messages transférés')}`),
+    );
+    const cols = mk('div', 'adm-cols');
+    cols.append(
+      kTotal ? panel('Sortes de messages', pName, hbars(kindRows, kTotal), split, extra) : panel('Sortes de messages', pName, mk('p', 'adm-muted', 'Aucun message.')),
+      panel('Ceux qui écrivent le plus', pName, p.top.length ? topList(p.top) : mk('p', 'adm-muted', 'Personne n’a écrit.')),
+    );
+    parts.push(cols);
+  } else {
+    parts.push(mk('div', 'spinner'));
+  }
+  parts.push(panel('Quand est-ce qu’on écrit ?', `${pName} · chaque case = une heure d’un jour de la semaine`, heatmap(hours, from)));
+  parts.push(panel('Records', 'Depuis le début', records(hours, now)));
+
+  // 3) Les comptes
+  const users = data.users.filter((u) => !u.banned);
+  const seen = (d) => users.filter((u) => u.online || u.lastSeen > now - d * DAYMS).length;
+  const acc = mk('div', 'adm-stats');
+  acc.append(
+    tile('👥', users.length, 'comptes', `${data.stats.banned} banni${data.stats.banned > 1 ? 's' : ''} en plus`),
+    tile('🟢', data.stats.online, 'en ligne', 'maintenant'),
+    tile('☀️', seen(1), 'venus en 24 h', `${Math.round((seen(1) / Math.max(1, users.length)) * 100)} % des comptes`),
+    tile('📆', seen(7), 'venus en 7 jours', `${Math.round((seen(7) / Math.max(1, users.length)) * 100)} % des comptes`),
+    tile('🗓️', seen(30), 'venus en 30 jours', ''),
+    tile('💤', users.length - seen(30), 'pas venus depuis 30 jours', ''),
+    tile('🖼️', s.all.avatars, 'avec une photo de profil', ''),
+    tile('💭', s.all.withStatus, 'avec une humeur', ''),
+    tile('🔕', s.all.notifOff, 'notifications coupées', `${nf(s.all.devices)} appareils reçoivent les notifs`),
+  );
+  const m0 = monthStart(now, -11);
+  const signups = Array.from({ length: 12 }, (_, i) => {
+    const t = monthStart(m0, i);
+    return { label: fmtMonth(t, false).slice(0, 4).replace(/\.$/, ''), tip: new Date(t).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }), n: 0, now: i === 11 };
+  });
+  for (const u of data.users) { const i = monthNo(u.createdAt) - monthNo(m0); if (i >= 0 && i < 12) signups[i].n++; }
+  parts.push(panel('Comptes', '', acc, mk('h3', 'st-h3', 'Nouveaux comptes, mois par mois'), barChart(signups, { unit: 'compte créé', units: 'comptes créés' })));
+
+  // 4) Tout le reste
+  const misc = mk('div', 'adm-stats');
+  const mb = s.all.storage / (1024 * 1024);
+  misc.append(
+    tile('🤝', s.all.privateChats, 'amitiés', s.all.requests ? `${nf(s.all.requests)} demandes en attente` : 'aucune demande en attente'),
+    tile('👪', s.all.groups, 'groupes', s.all.groups ? `${nf1(s.all.groupAvg)} membres en moyenne · max ${s.all.groupMax}` : ''),
+    tile('😍', s.all.reactions, 'réactions', ''),
+    tile('🗳️', s.all.votes, 'votes aux sondages', ''),
+    tile('⭐', s.all.stars, 'messages enregistrés', ''),
+    tile('🎨', s.all.stickers, 'stickers créés', ''),
+    tile('⏳', s.all.scheduled, 'messages programmés', 'pas encore envoyés'),
+    tile('🚫', s.all.blocks, 'blocages', ''),
+    tile('💾', mb >= 1024 ? `${nf1(mb / 1024)} Go` : `${nf1(mb)} Mo`, 'de photos et fichiers', `${nf(s.all.files)} fichiers gardés`),
+    tile('🚩', s.all.reports, 'messages signalés', `depuis le début · ${nf(data.stats.reports)} à traiter`),
+  );
+  const morePanels = mk('div', 'adm-cols');
+  const emo = mk('div', 'st-emojis');
+  for (const e of s.all.emojis) {
+    const x = mk('span', 'st-emoji');
+    x.append(mk('span', 'st-emoji-e', e.emoji), mk('b', '', nf(e.n)));
+    emo.append(x);
+  }
+  const reasonRows = Object.entries(s.all.reasons).sort((a, b) => b[1] - a[1]).map(([k, n]) => ({ label: REASONS[k] || k, n }));
+  morePanels.append(
+    panel('Réactions préférées', 'Depuis le début', s.all.emojis.length ? emo : mk('p', 'adm-muted', 'Pas encore de réactions.')),
+    panel('Pourquoi on signale', 'Depuis le début', reasonRows.length ? hbars(reasonRows, s.all.reports) : mk('p', 'adm-muted', 'Aucun signalement. 🎉')),
+  );
+  parts.push(panel('Tout le reste', 'En ce moment', misc), morePanels);
+
+  body.replaceChildren(...parts);
+}
+
+function topList(top) {
+  const list = mk('ol', 'st-top');
+  const max = top[0].n;
+  top.forEach((t, i) => {
+    const li = mk('li', 'st-top-row');
+    const rank = mk('span', 'st-rank', i < 3 ? ['🥇', '🥈', '🥉'][i] : String(i + 1));
+    const who = mk('button', 'adm-mini-who'); who.type = 'button';
+    who.append(avatar(t.username, 'sm'), mk('span', 'adm-mini-name', t.username));
+    who.onclick = () => { $('userSearch').value = t.username; show('users'); };
+    const track = mk('span', 'st-hbar-track');
+    const fill = mk('span', 'st-hbar-fill'); fill.style.width = (t.n / max) * 100 + '%';
+    track.append(fill);
+    li.append(rank, who, track, mk('span', 'st-hbar-n', nf(t.n)));
+    list.append(li);
+  });
+  return list;
 }
 
 // ---------- Onglets ----------
@@ -405,6 +824,7 @@ function show(name, push = true) {
   document.querySelectorAll('.adm-view').forEach((v) => { v.hidden = v.id !== 'view-' + name; });
   if (push && location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   render();
+  if (name === 'stats') loadStats().catch(() => toast(errText({}), 'bad'));
   scrollTo(0, 0);
 }
 document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
@@ -450,7 +870,7 @@ async function onReady() {
     $('gate').hidden = true;
     $('app').hidden = false;
     const want = location.hash.slice(1);
-    show(['home', 'reports', 'users', 'help'].includes(want) ? want : 'home', false);
+    show(['home', 'stats', 'reports', 'users', 'help'].includes(want) ? want : 'home', false);
   }
 }
 
@@ -479,6 +899,6 @@ function onServer(ev) {
   if (!me) return gate('Connecte-toi d’abord', 'Connecte-toi dans Papote avec ton compte admin, puis reviens ici.');
   api.connect(onServer);
   // « En ligne » et « vu il y a… » restent à jour
-  setInterval(() => { if (started && !document.hidden) refresh().catch(() => {}); }, 30000);
+  setInterval(() => { if (started && !document.hidden) { refresh().catch(() => {}); if (tab === 'stats') loadStats().catch(() => {}); } }, 30000);
   document.addEventListener('visibilitychange', () => { if (started && !document.hidden) refresh().catch(() => {}); });
 })();
