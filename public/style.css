@@ -612,8 +612,11 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 .viewer-bar .icon-btn:hover { background: rgba(255, 255, 255, .26); color: #fff; }
 
 /* ---------- Installer l'appli ---------- */
-.install-note { margin: 0 2px 10px; }
-#installBtn svg { width: 17px; height: 17px; }
+.install-btn { width: 100%; justify-content: center; gap: 8px; }
+.install-note { margin: 8px 2px 10px; }
+#installBtn svg { width: 18px; height: 18px; }
+.install-steps { margin: 0 0 12px; padding: 10px 14px 10px 32px; border-radius: 12px; background: color-mix(in srgb, var(--accent) 10%, transparent); line-height: 1.5; }
+.install-steps li + li { margin-top: 4px; }
 /* Une fois installé (plein écran), on respecte l'encoche du téléphone */
 @media (display-mode: standalone) {
   .side-head, .chat-head { padding-top: max(12px, env(safe-area-inset-top)); }

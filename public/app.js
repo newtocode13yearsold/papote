@@ -3212,6 +3212,26 @@ function installHowTo() {
   return 'clique sur l’icône d’installation à droite de la barre d’adresse, ou menu ⋮ puis « Installer Papote ».';
 }
 
+// Les étapes à suivre à la main, selon l'appareil
+function installSteps() {
+  if (isIOS) return [
+    'Ouvre Papote dans Safari (pas dans une autre appli).',
+    'Touche le bouton Partager (le carré avec une flèche vers le haut).',
+    'Choisis « Sur l’écran d’accueil », puis « Ajouter ».',
+  ];
+  if (isAndroid) return [
+    'Touche le menu ⋮ en haut à droite du navigateur.',
+    'Choisis « Installer l’application » ou « Ajouter à l’écran d’accueil ».',
+    'Confirme avec « Installer ».',
+  ];
+  if (isFirefox) return ['Ouvre ce site dans Chrome ou Edge : Firefox ne sait pas installer d’applis sur ordinateur.'];
+  if (isSafariMac) return ['Ouvre le menu Fichier de Safari.', 'Choisis « Ajouter au Dock ».'];
+  return [
+    'Clique sur l’icône d’installation à droite de la barre d’adresse (un écran avec une flèche).',
+    'Ou ouvre le menu ⋮ puis « Installer Papote ».',
+  ];
+}
+
 function refreshInstallUI() {
   const installed = isInstalled();
   const canPrompt = !!installEvt && !installed;
@@ -3222,12 +3242,12 @@ function refreshInstallUI() {
   $('installBannerText').textContent = canPrompt
     ? 'Installe Papote sur ton appareil, comme une vraie appli.'
     : 'Pour installer Papote : ' + installHowTo();
-  $('installBtn').hidden = !canPrompt;
-  let note;
-  if (installed) note = 'Papote est installé sur cet appareil ✓';
-  else if (canPrompt) note = 'Une icône Papote sur ton écran, qui s’ouvre en plein écran sans barre d’adresse.';
-  else note = 'Pour installer Papote : ' + installHowTo();
-  $('installNote').textContent = note;
+  // Dans les réglages, le bouton est toujours là (sauf si c'est déjà installé)
+  $('installBtn').hidden = installed;
+  if (installed) $('installSteps').hidden = true;
+  $('installNote').textContent = installed
+    ? 'Papote est déjà sur ton écran d’accueil ✓'
+    : 'Une icône Papote sur ton écran, qui s’ouvre en plein écran comme une vraie appli.';
 }
 
 async function doInstall() {
@@ -3239,9 +3259,22 @@ async function doInstall() {
   refreshInstallUI();
 }
 
+// Bouton des réglages : installe direct si le navigateur le permet, sinon montre les étapes
+function installFromSettings() {
+  if (installEvt) { doInstall(); return; }
+  const box = $('installSteps');
+  box.replaceChildren(...installSteps().map((t) => {
+    const li = document.createElement('li');
+    li.textContent = t;
+    return li;
+  }));
+  box.hidden = false;
+  box.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+}
+
 window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installEvt = e; refreshInstallUI(); });
 window.addEventListener('appinstalled', () => { installEvt = null; toast('Papote est installé ! 🎉'); refreshInstallUI(); });
-$('installBtn').addEventListener('click', doInstall);
+$('installBtn').addEventListener('click', installFromSettings);
 $('installBannerBtn').addEventListener('click', doInstall);
 $('installDismiss').addEventListener('click', () => {
   try { localStorage.setItem('papote_install_banner', 'no'); } catch {}
