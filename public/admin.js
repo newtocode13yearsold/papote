@@ -17,6 +17,7 @@ const REASONS = {
   menace: 'Menace ou violence',
   haine: 'Racisme ou haine',
   autre: 'Autre chose qui ne respecte pas les règles',
+  auto: '🤖 Gros mot ou harcèlement repéré automatiquement',
 };
 const ERRORS = {
   refused: 'Impossible : on ne peut pas faire ça à soi-même ni à un admin.',

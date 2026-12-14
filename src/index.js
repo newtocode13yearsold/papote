@@ -99,6 +99,40 @@ function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
 // Pourquoi on signale un message
 const REPORT_REASONS = ['harcelement', 'intime', 'menace', 'haine', 'autre'];
 
+// ---------- Gros mots et harcèlement : repérés tout seuls, envoyés à l'admin ----------
+// Écrits sans accents. Ça marche aussi pour « PUUUTE », « c0nnard », « p.u.t.e », « fuckkk »,
+// « encules » (pluriel)... Pour ajouter un mot : l'ajouter dans la liste.
+const BAD_WORDS = [
+  // Insultes (français)
+  'fils de pute', 'pute', 'putain', 'ptn', 'salope', 'salopard', 'salaud', 'connard', 'connasse', 'conne', 'con',
+  'encule', 'enculer', 'nique', 'niquer', 'ntm', 'ta gueule', 'ferme ta gueule', 'ftg', 'batard', 'merde', 'bite',
+  'couille', 'pd', 'pede', 'tapette', 'tafiole', 'gouine', 'enfoire', 'abruti', 'debile', 'cretin', 'attarde',
+  'gogol', 'mongol', 'gros porc', 'grosse vache', 'grosse truie', 'sac a merde', 'trou du cul', 'trouduc',
+  'branleur', 'petasse', 'pouffiasse', 'catin', 'garce',
+  // Racisme
+  'negro', 'negre', 'bougnoule', 'bicot', 'youpin', 'chinetoque',
+  // Insultes (anglais)
+  'fuck', 'fucking', 'fucker', 'motherfucker', 'fck', 'bitch', 'shit', 'asshole', 'dick', 'cunt', 'whore',
+  'slut', 'bastard', 'nigger', 'nigga', 'retard', 'faggot', 'fag', 'stfu', 'kys', 'kill yourself',
+  // Harcèlement et menaces
+  'va te faire', 'va crever', 'va mourir', 'je vais te tuer', 'je vais te buter', 'je vais te frapper',
+  'je vais te defoncer', 'je vais te niquer', 'suicide toi', 'tue toi', 'personne t\'aime',
+  'tout le monde te deteste', 't\'es moche', 't\'es gros', 't\'es grosse', 't\'es nul', 't\'es nulle',
+  'je sais ou tu habites', 'on va te retrouver',
+];
+const BAD_RE = BAD_WORDS.map((w) => {
+  const body = w.replace(/(.)\1+/g, '$1').split('').map((ch) => (/[a-z]/.test(ch) ? `${ch}+[._*-]*` : '[^a-z]*')).join('');
+  return { w, re: new RegExp(`(?<![a-z])${body}s*(?![a-z])`) };
+});
+const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
+// Les gros mots trouvés dans un texte (liste vide si tout va bien)
+function badWords(text) {
+  if (!text) return [];
+  const t = String(text).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/[’`´]/g, '\'').replace(/[013457@$]/g, (ch) => LEET[ch]);
+  return BAD_RE.filter((b) => b.re.test(t)).map((b) => b.w);
+}
+
 // ---------- Notifications "Web Push" (même quand Papote est fermé) ----------
 // Le message est chiffré pour le téléphone/ordi qui le reçoit (RFC 8291), puis envoyé au
 // service de notifications du navigateur (Google, Mozilla, Apple, Microsoft).
@@ -447,7 +481,7 @@ export class Papote extends DurableObject {
   // Les messages autour d'un message signalé (10 avant, 5 après), en texte seulement :
   // c'est la personne qui signale (membre de la conversation) qui choisit de les montrer à l'admin.
   // Pas les messages qu'elle a cachés "pour moi", ni les photos (juste « 📷 Photo »).
-  reportContext(chatId, seq, reporter) {
+  reportContext(chatId, seq, reporter, before = 10) {
     const pick = (where, order, n) => this.all(
       `SELECT m.id, m.from_uid, m.text, m.at, m.blob_id, m.gif, m.sticker, m.poll, m.game, m.once, b.kind, u.username
        FROM messages m LEFT JOIN blobs b ON b.id = m.blob_id LEFT JOIN users u ON u.uid = m.from_uid
@@ -455,7 +489,7 @@ export class Papote extends DurableObject {
          AND m.id NOT IN (SELECT msg_id FROM hidden WHERE uid = ?)
        ORDER BY m.seq ${order} LIMIT ${n}`, chatId, seq, reporter,
     );
-    const rows = [...pick('m.seq < ?', 'DESC', 10).reverse(), ...pick('m.seq >= ?', 'ASC', 6)];
+    const rows = [...pick('m.seq < ?', 'DESC', before).reverse(), ...pick('m.seq >= ?', 'ASC', 6)];
     return rows.map((m) => {
       let t = m.text || '';
       if (m.once) t = '📷 Photo à voir une fois';
@@ -466,6 +500,28 @@ export class Papote extends DurableObject {
       else if (m.poll) t = `📊 Sondage${t ? ' · ' + t : ''}`;
       return { id: m.id, who: m.username || '?', text: t.slice(0, 500), at: m.at };
     });
+  }
+  // Un message avec des gros mots ou du harcèlement : il part tout seul dans les signalements
+  // de l'admin, avec les 30 messages d'avant de la conversation.
+  autoReport(chatId, msgId, text) {
+    try {
+      const found = badWords(text);
+      if (!found.length) return;
+      const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), msgId, chatId);
+      if (!r || r.deleted) return;
+      const label = this.labelOf(r);
+      const snap = label ? `[${label}] ${r.text || ''}` : r.text || text;
+      this.sql.exec(
+        `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
+         VALUES (?, 'auto', ?, ?, 'auto', ?, ?, ?, 0, ?, ?)`,
+        r.id, chatId, r.from_uid, `Mots repérés : ${found.join(', ')}`.slice(0, 300), String(snap).trim().slice(0, 1000), Date.now(),
+        this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?',
+        JSON.stringify(this.reportContext(chatId, r.seq, 'auto', 30)),
+      );
+      this.sendReportCount();
+    } catch (err) {
+      console.error('autoReport', err); // jamais bloquer l'envoi du message
+    }
   }
 
   // Supprimer un compte pour toujours (par l'admin) : le compte, ses conversations seul à seul,
@@ -1630,6 +1686,7 @@ const OPS = {
     must(r.blob_id || r.gif || text.trim().length > 0, 'empty');
     if (text !== r.text) {
       this.sql.exec('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?', text, Date.now(), r.id);
+      this.autoReport(chatId, r.id, text);
       // Les réponses à ce message montrent le nouveau texte
       const b = r.blob_id ? this.one('SELECT kind, type, name FROM blobs WHERE id = ?', r.blob_id) : null;
       const label = b ? fileLabel(b.kind, b.type, b.name) : r.gif ? 'GIF' : '';
@@ -1717,7 +1774,7 @@ const OPS = {
       // Le contexte le plus long (si plusieurs personnes ont signalé le même message)
       try { const ctx = JSON.parse(r.context || '[]'); if (ctx.length > it.context.length) it.context = ctx; } catch {}
       if (r.note) it.notes.push(r.note);
-      it.by.push(r.reporter_name || '?');
+      it.by.push(r.reporter === 'auto' ? 'la détection automatique' : r.reporter_name || '?');
     }
     return [...byMsg.values()].sort((a, b) => b.at - a.at); // les plus récents en haut
   },
@@ -2106,6 +2163,7 @@ const OPS = {
     if (b) this.sql.exec('UPDATE blobs SET used = 1 WHERE id = ?', b.id);
     const row = this.one(this.msgSelect('m.id = ?'), mid);
     this.tallyAdd(now, this.tallyKind(row), c.is_group, !!reply);
+    this.autoReport(chatId, mid, pl ? [JSON.parse(pl).q, ...JSON.parse(pl).opts].join(' \n ') : text);
     const last = this.labelOf(row) || cut(text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, chatId);
     if (expires) this.scheduleExpiry();
@@ -2156,6 +2214,7 @@ const OPS = {
     );
     const row = this.one(this.msgSelect('m.id = ?'), mid);
     this.tallyAdd(now, this.tallyKind(row), c.is_group, false, true);
+    this.autoReport(to, mid, r.text);
     const last = this.labelOf(row) || cut(r.text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, to);
     if (expires) this.scheduleExpiry();
