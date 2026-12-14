@@ -407,6 +407,7 @@ function onServer(ev) {
     case 'scheduled': scheduled = ev.list || []; paintChatFlags(); refreshScheduleDialog(); break;
     case 'notice': if (ev.from !== me?.uid && ev.chatId === openChatId) toast(ev.text); break;
     case 'call': onCallSignal(ev); break;
+    case 'gcall': onGcall(ev); break;
     case 'reports': onReportCount(ev.count || 0); break;
     case 'offline': setOffline(true); break;
     case 'loggedOut':
@@ -467,6 +468,8 @@ function onReady(s) {
   friendStatus.clear();
   for (const [uid, st] of Object.entries(s.status || {})) friendStatus.set(uid, st);
   chats = s.chats.sort(byLast);
+  gcalls = s.gcalls || {};
+  rejoinGroupCall(); // la connexion est revenue pendant un appel de groupe
   // Ce qui est arrivé pendant la coupure (sons et notifications)
   for (const c of chats) noticeChat(c);
   chatsLoaded = true;
@@ -598,7 +601,7 @@ function cleanup() {
   closeEmojiPanel();
   cancelRecording();
   endCall(null, { silent: true });
-  muted = []; blocks = []; walls = {}; stickers = [];
+  muted = []; blocks = []; walls = {}; stickers = []; gcalls = {};
   stars = []; archived = []; nicks = {}; scheduled = []; showArchived = false;
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
@@ -1056,7 +1059,7 @@ function renderChatState(c) {
   $('chatName').textContent = chatTitle(c);
   paintChatAvatar($('chatAvatar'), c);
   $('removeBtn').hidden = true; // (dans le menu ⋮ maintenant)
-  const canCall = c.accepted && !isGroup(c) && !blocked && !!window.RTCPeerConnection;
+  const canCall = c.accepted && !blocked && !!window.RTCPeerConnection;
   $('callBtn').hidden = !canCall;
   $('videoBtn').hidden = !canCall;
   $('chatMenuBtn').hidden = !c.accepted;
@@ -1065,6 +1068,7 @@ function renderChatState(c) {
   $('chatHeadInfo').disabled = !c.accepted;
   $('chatHeadInfo').title = isGroup(c) ? 'Infos du groupe' : 'Voir le profil';
   paintPinnedBar();
+  paintGcallBar();
   $('searchBtn').hidden = !c.accepted;
   $('pinBtn').hidden = !c.accepted;
   paintPinBtn();
@@ -4375,29 +4379,51 @@ function playRemote(el) {
 }
 const RING_EVERY = 4000;
 const RING_FOR = 45000;
-let call = null; // { id, chatId, peer, video, role, state, pc, local, pendingIce, timers… }
+const NET_FAIL = 'Connexion impossible : le réseau bloque peut-être les appels (essaie en Wi-Fi ou en 4G).';
+// Un appel = une connexion par personne (une seule à deux, plusieurs en groupe)
+// call : { id, chatId, group, peer, video, role, state, local, peers: Map(uid → P), timers… }
+// P : { uid, pc, offerer, state, pendingIce, stream, screen, sharing, cam, tile… }
+let call = null;
 const endedCalls = new Set();
 const canShareScreen = !!navigator.mediaDevices?.getDisplayMedia;
 const callScreen = $('callScreen');
+let gcalls = {}; // appels de groupe en cours : chatId → { callId, members: [{ uid, video }] }
 
 function callSignal(kind, data = null, c = call) {
   if (!c) return Promise.resolve();
   return api.call('call', { chatId: c.chatId, kind, data, callId: c.id });
 }
+// Un message pour une personne de l'appel (à deux : pour l'autre)
+function signal(c, P, kind, data = null) {
+  if (!c.group) return callSignal(kind, data, c);
+  return api.call('gcall', { chatId: c.chatId, kind, data, callId: c.id, to: P.uid });
+}
+function signalAll(c, kind, data = null) {
+  if (!c.group) { callSignal(kind, data, c).catch(() => {}); return; }
+  for (const P of c.peers.values()) signal(c, P, kind, data).catch(() => {});
+}
+function newCall(fields) {
+  return { peers: new Map(), earlyIce: new Map(), pendingIce: [], ice: loadIceServers(), ...fields };
+}
 
 function paintCall() {
+  paintGcallBar();
   if (!call) {
     callScreen.hidden = true;
-    callScreen.classList.remove('sharing', 'mini');
+    callScreen.classList.remove('sharing', 'mini', 'group', 'waiting');
     $('sharePill').hidden = true;
+    $('callGrid').replaceChildren();
     document.body.classList.remove('in-call');
     return;
   }
-  const name = userName(call.peer);
+  const chat = chats.find((x) => x.id === call.chatId);
+  const name = call.group ? (chat ? chatTitle(chat) : 'Groupe') : userName(call.peer);
   callScreen.hidden = false;
   // Réduit en vignette : on voit la conversation et on peut écrire, l'appel continue
   if (call.state === 'incoming') call.mini = false;
   callScreen.classList.toggle('mini', !!call.mini);
+  callScreen.classList.toggle('group', !!call.group);
+  callScreen.classList.toggle('waiting', !!call.group && call.state !== 'incoming' && !call.peers.size);
   callScreen.title = call.mini ? 'Revenir à l’appel' : '';
   document.body.classList.toggle('in-call', !call.mini);
   $('callChat').hidden = call.state === 'incoming' || !!call.mini;
@@ -4407,9 +4433,12 @@ function paintCall() {
   callScreen.classList.toggle('incoming', call.state === 'incoming');
   callScreen.classList.toggle('active', call.state === 'active');
   callScreen.classList.toggle('reconnecting', call.state === 'reconnecting');
-  paintAvatar($('callAvatar'), name, call.peer);
+  if (call.group && chat) paintChatAvatar($('callAvatar'), chat);
+  else { paintAvatar($('callAvatar'), name, call.peer); $('callAvatar').classList.remove('group'); }
   $('callName').textContent = name;
   $('callAccept').hidden = call.state !== 'incoming';
+  $('callAccept').title = call.group ? 'Rejoindre' : 'Décrocher';
+  $('callAccept').setAttribute('aria-label', $('callAccept').title);
   $('callMute').hidden = call.state === 'incoming';
   $('callCam').hidden = call.state === 'incoming' || !call.video;
   const inCall = call.state === 'active' || call.state === 'reconnecting';
@@ -4419,22 +4448,55 @@ function paintCall() {
   $('callShare').setAttribute('aria-label', $('callShare').title);
   $('sharePill').hidden = !call.sharing;
   paintScreenShare();
-  $('callHang').title = call.state === 'incoming' ? 'Refuser' : 'Raccrocher';
+  paintTiles();
+  $('callHang').title = call.state === 'incoming' ? (call.group ? 'Ignorer' : 'Refuser') : (call.group ? 'Quitter l’appel' : 'Raccrocher');
   $('callHang').setAttribute('aria-label', $('callHang').title);
   paintCallState();
 }
 function paintCallState() {
   if (!call) return;
   let t = '';
+  const n = call.group ? (gcalls[call.chatId]?.members.length || 0) : 0;
   if (call.state === 'calling') t = call.video ? 'Appel vidéo… ça sonne' : 'Appel… ça sonne';
-  else if (call.state === 'incoming') t = call.video ? 'Appel vidéo entrant' : 'Appel audio entrant';
+  else if (call.state === 'incoming' && call.group) {
+    t = `${userName(call.from)} lance un appel de groupe${call.video ? ' vidéo' : ''}${n > 1 ? ` · ${n} dans l’appel` : ''}`;
+  } else if (call.state === 'incoming') t = call.video ? 'Appel vidéo entrant' : 'Appel audio entrant';
+  else if (call.state === 'waiting') t = 'En attente des autres…';
   else if (call.state === 'connecting') t = 'Connexion…';
   else if (call.state === 'reconnecting') t = 'Reconnexion…';
   else if (call.state === 'active') {
     const s = Math.floor((Date.now() - call.started) / 1000);
     t = fmtDur(s);
+    if (call.group) t += ` · ${call.peers.size + 1} personnes`;
   }
   $('callState').textContent = t;
+}
+
+// Appel de groupe : une case par personne (son image, ou sa photo si pas de caméra)
+function paintTiles() {
+  const grid = $('callGrid');
+  if (!call?.group || call.state === 'incoming') { grid.replaceChildren(); return; }
+  const ps = [...call.peers.values()];
+  grid.dataset.n = String(ps.length);
+  for (const P of ps) {
+    if (!P.tile) {
+      P.tile = mk('div', 'call-tile');
+      P.video = document.createElement('video');
+      P.video.autoplay = true;
+      P.video.playsInline = true;
+      P.av = mk('span', 'avatar');
+      P.label = mk('span', 'call-tile-name');
+      P.tile.append(P.video, P.av, P.label);
+    }
+    const name = userName(P.uid);
+    paintAvatar(P.av, name, P.uid);
+    P.label.textContent = P.state === 'active' ? name : `${name} · connexion…`;
+    P.tile.classList.toggle('cam', !!P.stream?.getVideoTracks().length && P.cam !== false);
+    if (P.stream && P.video.srcObject !== P.stream) { P.video.srcObject = P.stream; playRemote(P.video); }
+    if (P.tile.parentNode !== grid) grid.append(P.tile);
+  }
+  const keep = new Set(ps.map((P) => P.tile));
+  for (const el of [...grid.children]) if (!keep.has(el)) el.remove();
 }
 
 // Sonnerie (celui qu'on appelle) et tonalité (celui qui appelle)
@@ -4478,90 +4540,143 @@ function mediaError(err) {
   if (err?.name === 'NotFoundError') return 'Pas de micro ou de caméra trouvé.';
   return 'Impossible d’utiliser le micro ou la caméra.';
 }
+// Micro + caméra ; pas de caméra ? on essaie au moins avec le micro
+async function getMediaFor(c) {
+  try {
+    c.local = await getMedia(c.video);
+  } catch (err) {
+    if (c.video && err?.name !== 'NotAllowedError') {
+      try { c.local = await getMedia(false); c.video = false; paintCall(); } catch {}
+    }
+    if (!c.local) throw err;
+  }
+}
 
-function makePeer(iceServers) {
-  const pc = new RTCPeerConnection({ iceServers: iceServers || ICE_SERVERS });
-  const me2 = call;
-  for (const tr of me2.local.getTracks()) pc.addTrack(tr, me2.local);
-  pc.onicecandidate = (e) => { if (e.candidate && call === me2) callSignal('ice', e.candidate.toJSON(), me2).catch(() => {}); };
+// Une connexion directe avec une personne. offerer : c'est moi qui fais la première proposition.
+function makePeer(c, uid, servers, offerer) {
+  const pc = new RTCPeerConnection({ iceServers: servers || ICE_SERVERS });
+  const P = { uid, pc, offerer, state: 'connecting', pendingIce: c.earlyIce.get(uid) || [], cam: true };
+  c.earlyIce.delete(uid);
+  c.peers.set(uid, P);
+  if (c.group && c.tone) stopTone(); // quelqu'un arrive : fin de la tonalité d'attente
+  const live = () => call === c && c.peers.get(uid) === P;
+  for (const tr of c.local.getTracks()) pc.addTrack(tr, c.local);
+  // En groupe, on peut recevoir l'image des autres même sans caméra
+  if (c.group && !c.local.getVideoTracks().length) pc.addTransceiver('video', { direction: 'recvonly' });
+  // Je partage déjà mon écran : le nouveau venu le reçoit aussi
+  if (c.sharing && c.screenTrack) P.screenSender = pc.addTrack(c.screenTrack, c.screenStream);
+  pc.onicecandidate = (e) => { if (e.candidate && live()) signal(c, P, 'ice', e.candidate.toJSON()).catch(() => {}); };
   pc.ontrack = (e) => {
+    if (!live()) return;
     const st = e.streams[0] || new MediaStream([e.track]);
-    if (call !== me2) return;
     // Le premier flux reçu = micro (+ caméra). Un autre flux ensuite = son écran partagé.
-    if (e.streams[0] && me2.mainStream && st.id !== me2.mainStream) {
-      me2.peerScreen = st;
+    if (e.streams[0] && P.mainStream && st.id !== P.mainStream) {
+      P.screen = st;
       paintScreenShare();
       return;
     }
-    if (e.streams[0]) me2.mainStream = st.id;
-    const el = me2.video ? $('remoteVideo') : $('remoteAudio');
+    if (e.streams[0]) P.mainStream = st.id;
+    P.stream = st;
+    if (c.group) { paintTiles(); return; }
+    const el = c.video ? $('remoteVideo') : $('remoteAudio');
     if (el.srcObject !== st) el.srcObject = st;
     playRemote(el);
   };
   // Renégociation (ex. : partage d'écran ajouté en cours d'appel), une fois l'appel établi
   pc.onnegotiationneeded = () => {
-    if (call !== me2 || !me2.negotiated) return;
-    sendOffer(me2).catch((err) => console.warn('renegotiate', err));
+    if (!live() || !P.negotiated) return;
+    sendOffer(c, P).catch((err) => console.warn('renegotiate', err));
   };
   const onState = () => {
-    if (call !== me2) return;
+    if (!live()) return;
     const s = pc.connectionState || pc.iceConnectionState;
     if (s === 'connected' || s === 'completed') {
-      if (me2.state !== 'active') {
-        me2.state = 'active';
-        me2.started ||= Date.now();
-        clearInterval(me2.clock);
-        me2.clock = setInterval(paintCallState, 1000);
-        clearTimeout(me2.lost);
-        paintCall();
-        // L'image est maintenant visible : on relance la lecture (certains navigateurs l'avaient mise en pause)
-        playRemote(me2.video ? $('remoteVideo') : $('remoteAudio'));
-      }
+      clearTimeout(P.lost);
+      if (P.state !== 'active') { P.state = 'active'; peerStateChanged(c); }
     } else if (s === 'disconnected') {
-      if (me2.state === 'active') { me2.state = 'reconnecting'; paintCall(); }
-      clearTimeout(me2.lost);
-      me2.lost = setTimeout(() => { if (call === me2 && me2.state === 'reconnecting') hangUp('La connexion a été coupée.'); }, 15000);
+      if (P.state === 'active') { P.state = 'reconnecting'; peerStateChanged(c); }
+      clearTimeout(P.lost);
+      P.lost = setTimeout(() => { if (live() && P.state === 'reconnecting') peerFailed(c, P, 'La connexion a été coupée.'); }, 15000);
     } else if (s === 'failed') {
-      // Une seconde chance : celui qui a appelé relance la recherche de chemin (via le relais si besoin)
-      if (!me2.restarted && me2.negotiated) {
-        me2.restarted = true;
-        if (me2.state === 'active') { me2.state = 'reconnecting'; paintCall(); }
-        if (me2.role === 'caller') {
+      // Une seconde chance : celui qui a proposé relance la recherche de chemin (via le relais si besoin)
+      if (!P.restarted && P.negotiated) {
+        P.restarted = true;
+        if (P.state === 'active') { P.state = 'reconnecting'; peerStateChanged(c); }
+        if (P.offerer) {
           if (pc.restartIce) pc.restartIce(); // déclenche onnegotiationneeded -> nouvelle offre
-          else sendOffer(me2, { iceRestart: true }).catch((err) => console.warn('restart', err));
+          else sendOffer(c, P, { iceRestart: true }).catch((err) => console.warn('restart', err));
         }
-        clearTimeout(me2.lost);
-        me2.lost = setTimeout(() => {
-          if (call === me2 && me2.state !== 'active') hangUp('Connexion impossible : le réseau bloque peut-être les appels (essaie en Wi-Fi ou en 4G).');
-        }, 15000);
+        clearTimeout(P.lost);
+        P.lost = setTimeout(() => { if (live() && P.state !== 'active') peerFailed(c, P, NET_FAIL); }, 15000);
         return;
       }
-      hangUp('Connexion impossible : le réseau bloque peut-être les appels (essaie en Wi-Fi ou en 4G).');
+      peerFailed(c, P, NET_FAIL);
     }
   };
   pc.onconnectionstatechange = onState;
   pc.oniceconnectionstatechange = onState;
-  me2.pc = pc;
   // Si ça ne se connecte pas en 30 s, on abandonne
-  me2.connectTimer = setTimeout(() => { if (call === me2 && me2.state === 'connecting') hangUp('Connexion impossible. Réessaie.'); }, 30000);
-  return pc;
+  P.connectTimer = setTimeout(() => { if (live() && P.state === 'connecting') peerFailed(c, P, 'Connexion impossible. Réessaie.'); }, 30000);
+  if (!c.group) c.pc = pc;
+  return P;
 }
-async function sendOffer(c, opts) {
-  const pc = c.pc;
-  c.makingOffer = true;
+// L'état de l'appel suit celui des connexions
+function peerStateChanged(c) {
+  if (call !== c) return;
+  const ps = [...c.peers.values()];
+  const was = c.state;
+  if (ps.some((p) => p.state === 'active')) c.state = 'active';
+  else if (ps.some((p) => p.state === 'reconnecting')) c.state = 'reconnecting';
+  else c.state = c.group && !ps.length ? 'waiting' : 'connecting';
+  if (c.state === 'active' && !c.clock) {
+    c.started ||= Date.now();
+    c.clock = setInterval(paintCallState, 1000);
+  }
+  // Seul dans l'appel de groupe pendant 3 minutes : on le quitte
+  if (c.group && c.joined && !ps.length) {
+    c.alone ||= setTimeout(() => { if (call === c && !c.peers.size) hangUp('Personne d’autre dans l’appel : tu l’as quitté.'); }, 3 * 60e3);
+  } else if (c.alone) { clearTimeout(c.alone); c.alone = null; }
+  paintCall();
+  // L'image est maintenant visible : on relance la lecture (certains navigateurs l'avaient mise en pause)
+  if (!c.group && c.state === 'active' && was !== 'active') playRemote(c.video ? $('remoteVideo') : $('remoteAudio'));
+}
+function closePeer(c, P) {
+  clearTimeout(P.lost);
+  clearTimeout(P.connectTimer);
+  clearTimeout(P.goneTimer);
+  try { P.pc.close(); } catch {}
+  if (P.video) P.video.srcObject = null;
+  P.tile?.remove();
+  if (c.peers.get(P.uid) === P) c.peers.delete(P.uid);
+}
+// À deux : l'appel s'arrête. En groupe : on perd juste cette personne.
+function peerFailed(c, P, reason) {
+  if (!c.group) { hangUp(reason); return; }
+  closePeer(c, P);
+  toast(`Connexion perdue avec ${userName(P.uid)}`);
+  peerStateChanged(c);
+}
+async function sendOffer(c, P, opts) {
+  const pc = P.pc;
+  P.makingOffer = true;
   try {
     await pc.setLocalDescription(await pc.createOffer(opts));
   } finally {
-    c.makingOffer = false;
+    P.makingOffer = false;
   }
-  if (call !== c) return;
-  await callSignal('offer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, c);
+  if (call !== c || c.peers.get(P.uid) !== P) return;
+  await signal(c, P, 'offer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
 }
-async function flushIce() {
-  const c = call;
-  if (!c?.pc?.remoteDescription) return;
-  const list = c.pendingIce.splice(0);
-  for (const cand of list) { try { await c.pc.addIceCandidate(cand); } catch (err) { console.warn('ice', err); } }
+async function flushIce(P) {
+  if (!P?.pc?.remoteDescription) return;
+  const list = P.pendingIce.splice(0);
+  for (const cand of list) { try { await P.pc.addIceCandidate(cand); } catch (err) { console.warn('ice', err); } }
+}
+// Ce que le nouveau venu doit savoir : caméra coupée, écran partagé
+function sendMyState(c, P) {
+  if (!c.group) return;
+  if (c.camOff) signal(c, P, 'media', { cam: false }).catch(() => {});
+  if (c.sharing) signal(c, P, 'screen', { on: true }).catch(() => {});
 }
 function showLocal() {
   const v = $('localVideo');
@@ -4569,13 +4684,123 @@ function showLocal() {
   v.hidden = !call?.video;
 }
 
+// ---------- Appels de groupe ----------
+// Je rejoins (ou je lance) l'appel du groupe, puis je me connecte à chacun de ceux qui y sont
+async function joinGroupCall(c, rejoin = false) {
+  let r;
+  try {
+    r = await api.call('gcall', { chatId: c.chatId, kind: 'join', callId: c.id, data: { video: c.video, rejoin } });
+  } catch (err) {
+    if (!rejoin) endCall(err?.code === 'call-full' ? 'L’appel est complet (8 personnes maximum).' : friendlyError(err));
+    return;
+  }
+  if (call !== c) {
+    api.call('gcall', { chatId: c.chatId, kind: 'leave', callId: r.callId }).catch(() => {});
+    return;
+  }
+  c.id = r.callId;
+  c.joined = true;
+  gcalls[c.chatId] = { callId: r.callId, members: r.members, since: r.since };
+  const others = r.members.filter((m) => m.uid !== me.uid);
+  if (!others.length && !rejoin) startTone('back');
+  for (const m of others) {
+    if (c.peers.has(m.uid)) continue;
+    const P = makePeer(c, m.uid, c.servers, true);
+    sendOffer(c, P).then(() => sendMyState(c, P)).catch((err) => console.warn('offer', err));
+  }
+  peerStateChanged(c);
+}
+// Le serveur dit qui est dans l'appel d'un de mes groupes
+function onGcall(ev) {
+  const { chatId, callId, members = [], ring, left } = ev;
+  if (members.length) gcalls[chatId] = { callId, members, since: ev.since };
+  else delete gcalls[chatId];
+  const c = call?.group && call.chatId === chatId ? call : null;
+  if (c?.joined && c.id === callId) {
+    for (const P of [...c.peers.values()]) {
+      if (members.some((m) => m.uid === P.uid)) { clearTimeout(P.goneTimer); P.goneTimer = null; continue; }
+      // Il a raccroché : on ferme tout de suite. Sinon (coupure du réseau), on lui laisse un peu de temps.
+      if (left === P.uid || P.state !== 'active') {
+        closePeer(c, P);
+        if (left === P.uid) toast(`${userName(P.uid)} a quitté l’appel`);
+      } else if (!P.goneTimer) {
+        P.goneTimer = setTimeout(() => {
+          if (call !== c || c.peers.get(P.uid) !== P || gcalls[chatId]?.members.some((m) => m.uid === P.uid)) return;
+          closePeer(c, P);
+          peerStateChanged(c);
+        }, 10000);
+      }
+    }
+    peerStateChanged(c);
+  } else if (c?.state === 'incoming' && !members.length) {
+    // Tout le monde a raccroché avant que je réponde
+    endCall(`Appel de groupe manqué : ${chatTitle(chats.find((x) => x.id === chatId) || {})}`);
+  } else if (c) paintCall();
+  else paintGcallBar();
+  if (!ring || ring.from === me?.uid || call || endedCalls.has(callId) || muted.includes(chatId)) return;
+  const chat = chats.find((x) => x.id === chatId);
+  if (!chat) return;
+  // Quelqu'un lance un appel dans le groupe : ça sonne
+  const me2 = newCall({ id: callId, chatId, group: true, from: ring.from, video: !!ring.video, role: 'callee', state: 'incoming' });
+  call = me2;
+  paintCall();
+  startTone('ring');
+  me2.giveUp = setTimeout(() => { if (call === me2 && me2.state === 'incoming') endCall(`Appel de groupe manqué : ${chatTitle(chat)}`); }, RING_FOR);
+  if (document.visibilityState === 'visible' && !document.hasFocus()) {
+    showNotif(`📞 ${userName(ring.from)} lance un appel de groupe`, chatTitle(chat), chatId);
+  }
+}
+// Connexion au serveur revenue pendant un appel de groupe : on lui redit qu'on est dedans
+function rejoinGroupCall() {
+  if (call?.group && call.joined) joinGroupCall(call, true);
+}
+
+// Bandeau « Appel en cours · Rejoindre » en haut d'un groupe
+const gcallBar = mk('div', 'gcall-bar');
+gcallBar.hidden = true;
+$('chatFlags').after(gcallBar);
+function paintGcallBar() {
+  const g = gcalls[openChatId];
+  const c = chats.find((x) => x.id === openChatId);
+  const inIt = call?.group && call.chatId === openChatId;
+  gcallBar.hidden = !g || !c?.accepted || inIt;
+  if (gcallBar.hidden) return;
+  const n = g.members.length;
+  const names = g.members.slice(0, 3).map((m) => userName(m.uid)).join(', ') + (n > 3 ? '…' : '');
+  const txt = mk('span', 'gcall-text');
+  txt.append(mk('strong', '', '📞 Appel de groupe en cours'), mk('span', '', `${names} · ${n} ${n > 1 ? 'personnes' : 'personne'}`));
+  const join = mk('button', 'gcall-join', 'Rejoindre');
+  join.type = 'button';
+  join.onclick = () => startCall(g.members.some((m) => m.video));
+  gcallBar.replaceChildren(txt, join);
+}
+
 async function startCall(video) {
   const c = chats.find((x) => x.id === openChatId);
-  if (!c || isGroup(c) || !c.accepted || chatBlocked(c)) return;
+  if (!c || !c.accepted || chatBlocked(c)) return;
+  if (call?.group && call.chatId === c.id && call.state === 'incoming') { acceptCall(); return; }
   if (call) { toast('Tu es déjà en appel.'); return; }
   if (!navigator.mediaDevices?.getUserMedia || !window.RTCPeerConnection) { toast('Ce navigateur ne sait pas faire d’appels.'); return; }
   audio(); // le son de la tonalité (on a cliqué, c'est permis)
-  const me2 = { id: newId(), chatId: c.id, peer: otherUid(c), video, role: 'caller', state: 'calling', pendingIce: [], ice: loadIceServers() };
+  if (isGroup(c)) {
+    // On rejoint celui qui est en cours, sinon on en lance un (ça sonne chez les autres)
+    const me2 = newCall({ id: gcalls[c.id]?.callId || newId(), chatId: c.id, group: true, video, role: 'caller', state: 'connecting' });
+    call = me2;
+    paintCall();
+    try {
+      await getMediaFor(me2);
+    } catch (err) {
+      endCall(mediaError(err));
+      return;
+    }
+    if (call !== me2) { me2.local.getTracks().forEach((t) => t.stop()); return; }
+    showLocal();
+    me2.servers = await me2.ice;
+    if (call !== me2) return;
+    await joinGroupCall(me2);
+    return;
+  }
+  const me2 = newCall({ id: newId(), chatId: c.id, peer: otherUid(c), video, role: 'caller', state: 'calling' });
   call = me2;
   paintCall();
   try {
@@ -4608,23 +4833,23 @@ async function acceptCall() {
   me2.state = 'connecting';
   paintCall();
   try {
-    me2.local = await getMedia(me2.video);
+    await getMediaFor(me2);
   } catch (err) {
-    // Pas de caméra ? On essaie au moins avec le micro
-    if (me2.video && err?.name !== 'NotAllowedError') {
-      try { me2.local = await getMedia(false); me2.video = false; paintCall(); } catch {}
-    }
-    if (!me2.local) {
-      callSignal('reject', null, me2).catch(() => {});
-      endCall(mediaError(err));
-      return;
-    }
+    if (me2.group) api.call('gcall', { chatId: me2.chatId, kind: 'decline', callId: me2.id }).catch(() => {});
+    else callSignal('reject', null, me2).catch(() => {});
+    endCall(mediaError(err));
+    return;
   }
   if (call !== me2) { me2.local.getTracks().forEach((t) => t.stop()); return; }
   showLocal();
   const servers = await me2.ice;
   if (call !== me2) return;
-  makePeer(servers);
+  if (me2.group) {
+    me2.servers = servers;
+    await joinGroupCall(me2);
+    return;
+  }
+  makePeer(me2, me2.peer, servers, false);
   callSignal('accept', null, me2).catch((err) => endCall(friendlyError(err)));
 }
 $('callAccept').addEventListener('click', acceptCall);
@@ -4632,7 +4857,10 @@ $('callAccept').addEventListener('click', acceptCall);
 function hangUp(reason = null) {
   const c = call;
   if (!c) return;
-  if (c.state === 'incoming') callSignal('reject', null, c).catch(() => {});
+  if (c.group) {
+    if (c.joined) api.call('gcall', { chatId: c.chatId, kind: 'leave', callId: c.id }).catch(() => {});
+    else if (c.state === 'incoming') api.call('gcall', { chatId: c.chatId, kind: 'decline', callId: c.id }).catch(() => {});
+  } else if (c.state === 'incoming') callSignal('reject', null, c).catch(() => {});
   else callSignal('hangup', null, c).catch(() => {});
   endCall(reason);
 }
@@ -4643,14 +4871,15 @@ function endCall(reason = null, { silent = false } = {}) {
   if (!c) return;
   stopTone();
   for (const t of ['ring', 'clock']) clearInterval(c[t]);
-  for (const t of ['giveUp', 'lost', 'connectTimer']) clearTimeout(c[t]);
-  try { c.pc?.close(); } catch {}
+  for (const t of ['giveUp', 'alone']) clearTimeout(c[t]);
+  for (const P of [...c.peers.values()]) closePeer(c, P);
   c.local?.getTracks().forEach((t) => t.stop());
   c.screenTrack?.stop();
   $('screenVideo').srcObject = null;
   $('remoteVideo').srcObject = null;
   $('remoteAudio').srcObject = null;
   $('localVideo').srcObject = null;
+  $('localVideo').classList.remove('off');
   endedCalls.add(c.id);
   call = null;
   paintCall();
@@ -4670,9 +4899,11 @@ $('callCam').addEventListener('click', () => {
   if (!call?.local) return;
   const off = $('callCam').getAttribute('aria-pressed') !== 'true';
   call.local.getVideoTracks().forEach((t) => { t.enabled = !off; });
+  call.camOff = off;
   $('callCam').setAttribute('aria-pressed', String(off));
   $('callCam').title = off ? 'Réactiver la caméra' : 'Couper la caméra';
   $('localVideo').classList.toggle('off', off);
+  if (call.group) signalAll(call, 'media', { cam: !off }); // les autres voient ma photo à la place
 });
 
 // ---------- Partage d'écran pendant un appel ----------
@@ -4680,14 +4911,15 @@ $('callCam').addEventListener('click', () => {
 // renégocie la connexion ; les fois suivantes on réutilise la même piste (replaceTrack).
 function paintScreenShare() {
   const v = $('screenVideo');
-  const st = call?.peerSharing ? call.peerScreen : null;
+  const sharer = call ? [...call.peers.values()].find((P) => P.sharing && P.screen) : null;
+  const st = sharer?.screen || null;
   if (v.srcObject !== st) v.srcObject = st || null;
   callScreen.classList.toggle('sharing', !!st);
 }
 
 async function startShare() {
   const c = call;
-  if (!c?.pc || c.sharing || !(c.state === 'active' || c.state === 'reconnecting')) return;
+  if (!c?.peers.size || c.sharing || !(c.state === 'active' || c.state === 'reconnecting')) return;
   let stream;
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: { ideal: 15, max: 30 } }, audio: false });
@@ -4704,18 +4936,25 @@ async function startShare() {
   if ('contentHint' in track) track.contentHint = 'detail'; // du texte net plutôt que de la fluidité
   // Bouton « Arrêter le partage » du navigateur
   track.addEventListener('ended', () => { if (call === c && c.screenTrack === track) stopShare(); });
-  try {
-    if (c.screenSender) await c.screenSender.replaceTrack(track);
-    else c.screenSender = c.pc.addTrack(track, stream); // déclenche la renégociation
-  } catch (err) {
-    console.warn('share', err);
+  let sent = 0;
+  for (const P of c.peers.values()) {
+    try {
+      if (P.screenSender) await P.screenSender.replaceTrack(track);
+      else P.screenSender = P.pc.addTrack(track, stream); // déclenche la renégociation
+      sent++;
+    } catch (err) {
+      console.warn('share', err);
+    }
+  }
+  if (!sent || call !== c) {
     track.stop();
     toast('Impossible de partager l’écran.');
     return;
   }
   c.screenTrack = track;
+  c.screenStream = stream;
   c.sharing = true;
-  callSignal('screen', { on: true }, c).catch(() => {});
+  signalAll(c, 'screen', { on: true });
   paintCall();
 }
 
@@ -4725,8 +4964,8 @@ function stopShare() {
   c.sharing = false;
   c.screenTrack?.stop();
   c.screenTrack = null;
-  c.screenSender?.replaceTrack(null).catch(() => {});
-  callSignal('screen', { on: false }, c).catch(() => {});
+  for (const P of c.peers.values()) P.screenSender?.replaceTrack(null).catch(() => {});
+  signalAll(c, 'screen', { on: false });
   paintCall();
 }
 
@@ -4769,7 +5008,8 @@ $('screenVideo').addEventListener('dblclick', (e) => {
 // Ce que l'autre navigateur nous envoie (via le serveur)
 async function onCallSignal(ev) {
   const { chatId, from, kind, data, callId } = ev;
-  const mine = call && call.id === callId ? call : null;
+  const mine = call && call.id === callId && call.chatId === chatId && !!call.group === !!ev.group ? call : null;
+  let P = mine ? mine.peers.get(from) : null;
   try {
     switch (kind) {
       case 'ring': {
@@ -4777,7 +5017,7 @@ async function onCallSignal(ev) {
         if (call) { api.call('call', { chatId, kind: 'busy', callId }).catch(() => {}); return; }
         const c = chats.find((x) => x.id === chatId);
         if (!c || from === me.uid) return;
-        call = { id: callId, chatId, peer: from, video: !!data?.video, role: 'callee', state: 'incoming', pendingIce: [], ice: loadIceServers() };
+        call = newCall({ id: callId, chatId, peer: from, video: !!data?.video, role: 'callee', state: 'incoming' });
         paintCall();
         startTone('ring');
         const me2 = call;
@@ -4789,7 +5029,7 @@ async function onCallSignal(ev) {
         break;
       }
       case 'accept': {
-        if (!mine || mine.role !== 'caller' || mine.state !== 'calling') return;
+        if (!mine || mine.group || mine.role !== 'caller' || mine.state !== 'calling') return;
         stopTone();
         clearInterval(mine.ring);
         clearTimeout(mine.giveUp);
@@ -4797,43 +5037,62 @@ async function onCallSignal(ev) {
         paintCall();
         const servers = await mine.ice;
         if (call !== mine) return;
-        makePeer(servers);
-        await sendOffer(mine);
+        await sendOffer(mine, makePeer(mine, mine.peer, servers, true));
         break;
       }
       case 'offer': {
+        if (!mine) return;
+        // En groupe : quelqu'un qui vient d'arriver se connecte à moi
+        if (!P && mine.group && mine.joined && mine.local) {
+          P = makePeer(mine, from, mine.servers, false);
+          peerStateChanged(mine);
+        }
+        if (!P) return;
         // Les deux côtés peuvent proposer (partage d'écran). Si les deux le font en même temps,
-        // celui qui a appelé garde sa proposition et celui qui a décroché cède.
-        if (!mine || !mine.pc) return;
-        const pc = mine.pc;
-        const collision = mine.makingOffer || pc.signalingState !== 'stable';
-        if (collision && mine.role === 'caller') return;
+        // celui qui a fait la première proposition garde la sienne et l'autre cède.
+        const pc = P.pc;
+        const collision = P.makingOffer || pc.signalingState !== 'stable';
+        if (collision && P.offerer) return;
+        const first = !P.negotiated;
         await pc.setRemoteDescription(data);
-        await flushIce();
+        await flushIce(P);
         await pc.setLocalDescription(await pc.createAnswer());
-        mine.negotiated = true;
-        if (call !== mine) return;
-        await callSignal('answer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp }, mine);
+        P.negotiated = true;
+        if (call !== mine || mine.peers.get(from) !== P) return;
+        await signal(mine, P, 'answer', { type: pc.localDescription.type, sdp: pc.localDescription.sdp });
+        if (first) sendMyState(mine, P);
         break;
       }
       case 'answer': {
-        if (!mine || !mine.pc || mine.pc.signalingState !== 'have-local-offer') return;
-        await mine.pc.setRemoteDescription(data);
-        mine.negotiated = true;
-        await flushIce();
+        if (!P || P.pc.signalingState !== 'have-local-offer') return;
+        await P.pc.setRemoteDescription(data);
+        P.negotiated = true;
+        await flushIce(P);
         break;
       }
       case 'screen': {
-        if (!mine) return;
-        mine.peerSharing = !!data?.on;
+        if (!P) return;
+        P.sharing = !!data?.on;
         paintScreenShare();
-        if (mine.peerSharing) toast(`${userName(mine.peer)} partage son écran`);
+        if (P.sharing) toast(`${userName(from)} partage son écran`);
+        break;
+      }
+      case 'media': {
+        if (!P) return;
+        P.cam = !!data?.cam;
+        paintTiles();
         break;
       }
       case 'ice': {
         if (!mine || !data) return;
-        if (mine.pc?.remoteDescription) await mine.pc.addIceCandidate(data).catch((err) => console.warn('ice', err));
-        else mine.pendingIce.push(data);
+        if (P?.pc.remoteDescription) await P.pc.addIceCandidate(data).catch((err) => console.warn('ice', err));
+        else if (P) P.pendingIce.push(data);
+        else {
+          // La connexion avec lui n'existe pas encore : on garde pour plus tard
+          const list = mine.earlyIce.get(from) || [];
+          if (list.length < 50) list.push(data);
+          mine.earlyIce.set(from, list);
+        }
         break;
       }
       case 'hangup':
@@ -4841,20 +5100,26 @@ async function onCallSignal(ev) {
         else endedCalls.add(callId);
         break;
       case 'reject':
-        if (mine && mine.role === 'caller') endCall(`${userName(mine.peer)} a refusé l’appel.`);
+        if (mine && !mine.group && mine.role === 'caller') endCall(`${userName(mine.peer)} a refusé l’appel.`);
         break;
       case 'busy':
-        if (mine && mine.role === 'caller') endCall(`${userName(mine.peer)} est déjà en appel.`);
+        if (mine && !mine.group && mine.role === 'caller') endCall(`${userName(mine.peer)} est déjà en appel.`);
         break;
       case 'answered-elsewhere':
         // J'ai décroché (ou refusé) sur un autre appareil
         if (mine && mine.state === 'incoming') endCall(null, { silent: true });
-        else endedCalls.add(callId);
+        else if (!mine) endedCalls.add(callId);
+        break;
+      case 'replaced':
+        // J'ai rejoint le même appel de groupe sur un autre appareil
+        if (mine) { mine.joined = false; endCall('Tu as rejoint l’appel sur un autre appareil.'); }
         break;
     }
   } catch (err) {
     console.error('call', kind, err);
-    if (mine && call === mine) hangUp('L’appel a échoué. Réessaie.');
+    if (!mine || call !== mine) return;
+    if (mine.group && P) peerFailed(mine, P, NET_FAIL);
+    else if (!mine.group) hangUp('L’appel a échoué. Réessaie.');
   }
 }
 // On ferme la page pendant un appel : on raccroche proprement

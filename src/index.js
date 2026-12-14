@@ -13,6 +13,7 @@ const KEY_RE = /^[0-9a-f]{64}$/;          // le mot de passe, déjà "haché" pa
 const ID_RE = /^[A-Za-z0-9]{16,40}$/;     // ids des messages, photos, sessions
 const CHAT_RE = /^([A-Za-z0-9]{20}_[A-Za-z0-9]{20}|g_[A-Za-z0-9]{20})$/;
 const GROUP_MAX = 20;
+const GCALL_MAX = 8; // appels de groupe : chacun envoie son image à chacun, au-delà ça rame
 const MAX_UPLOAD = 15 * 1024 * 1024;     // 15 Mo par fichier
 const CHUNK = 1024 * 1024;               // les fichiers sont rangés en morceaux de 1 Mo
 const PAGE = 50;                          // messages chargés à la fois
@@ -1182,6 +1183,8 @@ export class Papote extends DurableObject {
   socketGone(ws) {
     const att = ws.deserializeAttachment();
     try { ws.close(1000, 'bye'); } catch {}
+    // L'onglet fermé était dans un appel de groupe : les autres le voient partir
+    if (att?.gcall) this.sendGcall(att.gcall.chatId, {}, ws);
     if (!att?.uid || att.away) return;
     if (!this.isOnline(att.uid, ws)) {
       this.sql.exec('UPDATE users SET last_seen = ? WHERE uid = ?', Date.now(), att.uid);
@@ -1203,6 +1206,37 @@ export class Papote extends DurableObject {
     for (const ws of this.ctx.getWebSockets()) {
       try { ws.send(str); } catch {}
     }
+  }
+
+  // ---------- Appels de groupe ----------
+  // Qui est dans l'appel est noté sur la connexion (l'onglet) de chacun : quand l'onglet
+  // se ferme, il quitte l'appel tout seul.
+  gcallSockets(chatId, except = null) {
+    return this.ctx.getWebSockets().filter((ws) => ws !== except && ws.readyState === 1 && ws.deserializeAttachment()?.gcall?.chatId === chatId);
+  }
+  gcallInfo(chatId, except = null) {
+    const socks = this.gcallSockets(chatId, except);
+    if (!socks.length) return null;
+    let callId = null, since = Infinity;
+    const members = new Map();
+    for (const ws of socks) {
+      const a = ws.deserializeAttachment();
+      if (a.gcall.since < since) { since = a.gcall.since; callId = a.gcall.callId; }
+      if (!members.has(a.uid)) members.set(a.uid, { uid: a.uid, video: !!a.gcall.video });
+    }
+    return { callId, since, members: [...members.values()] };
+  }
+  // Tous les membres du groupe savent qui est dans l'appel (pour « Rejoindre »)
+  sendGcall(chatId, extra = {}, except = null) {
+    const info = this.gcallInfo(chatId, except);
+    this.sendTo(this.memberUids(chatId), { t: 'gcall', chatId, ...(info || { callId: null, since: 0, members: [] }), ...extra });
+  }
+  // Les appels de groupe en cours dans mes groupes (à la connexion)
+  gcallsFor(uid) {
+    const out = {};
+    const ids = new Set(this.ctx.getWebSockets().map((ws) => ws.readyState === 1 && ws.deserializeAttachment()?.gcall?.chatId).filter(Boolean));
+    for (const id of ids) if (this.isMember(id, uid)) out[id] = this.gcallInfo(id);
+    return out;
   }
 
   // ---------- Qui est en ligne ----------
@@ -1335,6 +1369,7 @@ export class Papote extends DurableObject {
       reports: admin ? this.pendingReports() : 0,
       rulesOk: !!u.rules_at, // false : il faut d'abord accepter les règles
       email: u.email, // mon email (à moi seul) : pour savoir avec quoi je me connecte
+      gcalls: this.gcallsFor(uid), // appels de groupe en cours
     };
   }
 
@@ -2262,6 +2297,68 @@ const OPS = {
     }
     // L'autre décroche sur un appareil : les autres arrêtent de sonner
     if (kind === 'accept' || kind === 'reject') this.sendTo([uid], { t: 'call', chatId, from: uid, kind: 'answered-elsewhere', callId });
+  },
+
+  // Appels de groupe : chacun se connecte directement à chacun des autres. Le serveur note
+  // qui est dans l'appel et fait passer les messages d'un appareil à un autre (to = à qui).
+  gcall(uid, { chatId, kind, callId, to, data }, ws) {
+    const c = this.chatRow(chatId);
+    must(c && c.is_group && this.isMember(chatId, uid), 'refused');
+    must(['join', 'leave', 'decline', 'offer', 'answer', 'ice', 'screen', 'media'].includes(kind), 'invalid');
+    must(typeof callId === 'string' && ID_RE.test(callId), 'invalid');
+    const att = ws.deserializeAttachment();
+    const here = att.gcall?.chatId === chatId && att.gcall.callId === callId;
+    if (kind === 'join') {
+      // Déjà dans un autre appel de groupe sur cet onglet : on le quitte
+      if (att.gcall && att.gcall.chatId !== chatId) {
+        const prev = att.gcall.chatId;
+        ws.serializeAttachment({ ...att, gcall: null });
+        this.sendGcall(prev);
+      }
+      const info = this.gcallInfo(chatId, ws);
+      if (info && !info.members.some((m) => m.uid === uid)) must(info.members.length < GCALL_MAX, 'call-full');
+      const rejoin = !!data?.rejoin; // connexion revenue pendant l'appel : on ne refait pas sonner
+      if (!info && !rejoin) must(this.hit(`call:${uid}`, 200, DAY), 'too-many');
+      const id = info ? info.callId : callId;
+      // Le même compte était dans l'appel sur un autre appareil : c'est celui-ci qui le remplace
+      for (const other of this.ctx.getWebSockets(uid)) {
+        const a = other.deserializeAttachment();
+        if (other === ws || a?.gcall?.chatId !== chatId) continue;
+        other.serializeAttachment({ ...a, gcall: null });
+        try { other.send(JSON.stringify({ t: 'call', group: true, chatId, from: uid, kind: 'replaced', callId: a.gcall.callId })); } catch {}
+      }
+      ws.serializeAttachment({ ...ws.deserializeAttachment(), gcall: { chatId, callId: id, since: here ? att.gcall.since : Date.now(), video: !!data?.video } });
+      const ring = info || rejoin ? null : { from: uid, video: !!data?.video };
+      this.sendGcall(chatId, ring ? { ring } : {});
+      // Mes autres appareils arrêtent de sonner
+      this.sendTo([uid], { t: 'call', group: true, chatId, from: uid, kind: 'answered-elsewhere', callId: id });
+      if (ring) {
+        const me = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
+        const others = this.memberUids(chatId).filter((u) => u !== uid && !this.mutedOf(u).includes(chatId));
+        this.notify(others, {
+          title: `📞 ${me} lance un appel de groupe`, body: `${c.title || 'Groupe'} · ${data?.video ? 'Appel vidéo' : 'Appel audio'}`,
+          chatId, tag: `call-${chatId}`,
+        });
+      }
+      return this.gcallInfo(chatId);
+    }
+    if (kind === 'decline') {
+      this.sendTo([uid], { t: 'call', group: true, chatId, from: uid, kind: 'answered-elsewhere', callId });
+      return null;
+    }
+    if (kind === 'leave') {
+      if (here) { ws.serializeAttachment({ ...att, gcall: null }); this.sendGcall(chatId, { left: uid }); }
+      return null;
+    }
+    must(here, 'refused');
+    must(typeof to === 'string' && to !== uid, 'invalid');
+    if (kind === 'media') ws.serializeAttachment({ ...att, gcall: { ...att.gcall, video: !!data?.cam } });
+    const str = JSON.stringify({ t: 'call', group: true, chatId, from: uid, kind, data: data ?? null, callId });
+    for (const t of this.gcallSockets(chatId)) {
+      const a = t.deserializeAttachment();
+      if (a.uid === to && a.gcall.callId === callId) { try { t.send(str); } catch {} }
+    }
+    return null;
   },
 
   // Réagir avec un emoji (null = retirer sa réaction)
