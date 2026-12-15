@@ -3392,7 +3392,7 @@ function rulesBody() {
   return [
     list,
     mk('p', 'settings-note', 'Un message te dérange ? Appuie dessus (ou clic droit) → « Signaler ». L’admin de Papote le verra, avec les messages écrits juste avant et après, et pourra le supprimer. Tu peux aussi bloquer la personne. L’admin ne lit pas les conversations : il ne voit que ce qu’on lui signale.'),
-    mk('p', 'settings-note', '⚠️ Un message avec un gros mot, une insulte ou du harcèlement est envoyé tout seul à l’admin, avec les messages écrits juste avant.'),
+    mk('p', 'settings-note', '⚠️ Un message avec un gros mot, une insulte, du harcèlement, quelque chose de sexuel ou de dangereux (drogue, arme…) est envoyé tout seul à l’admin, avec les messages écrits juste avant.'),
     mk('p', 'settings-note', 'Harcèlement : parles-en à un adulte, ou appelle le 3018 (gratuit, anonyme, 7 jours sur 7).'),
   ];
 }

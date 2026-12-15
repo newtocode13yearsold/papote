@@ -99,38 +99,96 @@ function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
 // Pourquoi on signale un message
 const REPORT_REASONS = ['harcelement', 'intime', 'menace', 'haine', 'autre'];
 
-// ---------- Gros mots et harcèlement : repérés tout seuls, envoyés à l'admin ----------
+// ---------- Messages dangereux : repérés tout seuls, envoyés à l'admin ----------
 // Écrits sans accents. Ça marche aussi pour « PUUUTE », « c0nnard », « p.u.t.e », « fuckkk »,
-// « encules » (pluriel)... Pour ajouter un mot : l'ajouter dans la liste.
-const BAD_WORDS = [
-  // Insultes (français)
-  'fils de pute', 'pute', 'putain', 'ptn', 'salope', 'salopard', 'salaud', 'connard', 'connasse', 'conne', 'con',
-  'encule', 'enculer', 'nique', 'niquer', 'ntm', 'ta gueule', 'ferme ta gueule', 'ftg', 'batard', 'merde', 'bite',
-  'couille', 'pd', 'pede', 'tapette', 'tafiole', 'gouine', 'enfoire', 'abruti', 'debile', 'cretin', 'attarde',
-  'gogol', 'mongol', 'gros porc', 'grosse vache', 'grosse truie', 'sac a merde', 'trou du cul', 'trouduc',
-  'branleur', 'petasse', 'pouffiasse', 'catin', 'garce',
-  // Racisme
-  'negro', 'negre', 'bougnoule', 'bicot', 'youpin', 'chinetoque',
-  // Insultes (anglais)
-  'fuck', 'fucking', 'fucker', 'motherfucker', 'fck', 'bitch', 'shit', 'asshole', 'dick', 'cunt', 'whore',
-  'slut', 'bastard', 'nigger', 'nigga', 'retard', 'faggot', 'fag', 'stfu', 'kys', 'kill yourself',
-  // Harcèlement et menaces
-  'va te faire', 'va crever', 'va mourir', 'je vais te tuer', 'je vais te buter', 'je vais te frapper',
-  'je vais te defoncer', 'je vais te niquer', 'suicide toi', 'tue toi', 'personne t\'aime',
-  'tout le monde te deteste', 't\'es moche', 't\'es gros', 't\'es grosse', 't\'es nul', 't\'es nulle',
-  'je sais ou tu habites', 'on va te retrouver',
-];
-const BAD_RE = BAD_WORDS.map((w) => {
+// « encules » (pluriel)... Pour ajouter un mot : l'ajouter dans la bonne liste.
+// Du plus grave au moins grave : si un message touche plusieurs listes, c'est la plus grave qui compte.
+const DANGER = {
+  // Un adulte qui drague un enfant, demande des photos, veut le voir en secret (pédocriminalité)
+  'auto-enfant': [
+    'pedo', 'pedophile', 'pedophilie', 'pedoporno', 'pedopornographie', 'nude', 'nudes', 'nudz', 'send nudes',
+    'photo nue', 'photo nu', 'photos de toi nue', 'photo de toi nu', 'photo de toi nue', 'photo sans habits',
+    'photo sans vetements', 'photo en sous vetements', 'photo en culotte', 'photo en slip', 'photo intime',
+    'photo de ton corps', 'montre ton corps', 'montre moi ton corps', 'montre tes seins', 'montre ta poitrine',
+    'deshabille toi', 'enleve tes habits', 'enleve ton haut', 'a poil', 'tout nu', 'toute nue', 'porno', 'porn',
+    'sexe', 'sexuel', 'sexuelle', 'masturbe', 'masturber', 'branler', 'sextape',
+    'c\'est notre secret', 'notre petit secret', 'dis rien a tes parents', 'dis pas a tes parents',
+    'le dis pas a tes parents', 'dis rien a personne', 'dis le a personne', 'efface nos messages',
+    'supprime nos messages', 'efface la conversation', 'seul chez toi', 'seule chez toi',
+    'tes parents sont pas la', 'on se voit en vrai',
+    'je t\'attends a la sortie', 'monte dans ma voiture', 'je te donne de l\'argent', 'je te paye',
+    'je t\'achete', 'tu veux gagner de l\'argent', 'quelle taille tu fais en', 't\'es vierge',
+  ],
+  // Quelqu'un qui va mal (envie de mourir, de se faire du mal)
+  'auto-detresse': [
+    'je veux mourir', 'j\'ai envie de mourir', 'je vais me suicider', 'me suicider', 'je vais me tuer',
+    'envie de me tuer', 'me scarifier', 'je me scarifie', 'scarification', 'je me fais du mal',
+    'je veux disparaitre', 'en finir avec la vie', 'je supporte plus la vie',
+  ],
+  // Crime : drogue, armes, vol, racket, arnaque, menaces graves
+  'auto-crime': [
+    'drogue', 'cannabis', 'beuh', 'weed', 'shit', 'cocaine', 'coke', 'ecstasy', 'mdma', 'lsd',
+    'dealer', 'dealeur', 'vendre de la drogue', 'pochon', 'flingue', 'kalash', 'kalachnikov',
+    'arme a feu', 'je vais ramener une arme', 'je vais ramener un couteau', 'poignarder', 'attentat',
+    'faire exploser', 'racket', 'racketter', 'cambrioler', 'cambriolage', 'on va voler', 'je vais voler',
+    'ton mot de passe', 'donne ton mot de passe', 'code de ta carte', 'numero de carte', 'code secret de ta carte',
+    'je vais te tuer', 'je vais te buter', 'je vais te poignarder', 'je sais ou tu habites', 'on va te retrouver',
+  ],
+  // Harcèlement : moqueries, rejet, menaces, chantage, pousser quelqu'un à se faire du mal
+  'auto-harcelement': [
+    // Pousser à se faire du mal
+    'suicide toi', 'tue toi', 'va te pendre', 'pends toi', 'jette toi', 'defenestre toi', 'va mourir', 'va crever',
+    'tu merites de mourir', 'tu devrais mourir', 'tu devrais te tuer', 'personne te regrettera', 'kys', 'kill yourself',
+    // Rejet, humiliation
+    'personne t\'aime', 'personne veut de toi', 'personne veut etre ton ami', 'personne veut etre ta copine',
+    't\'as pas d\'amis', 't\'as aucun ami', 'tout le monde te deteste', 'tout le monde se moque de toi',
+    'tout le monde rigole de toi', 'on veut plus de toi', 'on veut pas de toi', 'degage du groupe', 'casse toi du groupe',
+    'tu sers a rien', 't\'es inutile', 'tu fais pitie', 'tu pues', 't\'es moche', 't\'es trop moche',
+    't\'es gros', 't\'es grosse', 't\'es nul', 't\'es nulle', 'gros lard', 'grosse baleine', 'boloss', 'cassos',
+    'sale noir', 'sale noire', 'sale arabe', 'sale juif', 'sale juive', 'sale chinois', 'sale blanc', 'sale gay',
+    'sale pd', 'sale gouine', 'sale handicape', 'sale pauvre',
+    // Menaces
+    'je vais te frapper', 'je vais te defoncer', 'je vais te niquer', 'je vais te casser la gueule',
+    'on va te frapper', 'on va te defoncer', 'tu vas le regretter', 'tu vas voir demain', 'tu vas voir a la recre',
+    'tu vas voir a la sortie', 'je t\'attends a la recre', 'fais gaffe a toi', 'tu vas prendre cher',
+    // Chantage, photos montrées à tout le monde
+    'je vais montrer ta photo', 'je vais publier ta photo', 'je vais envoyer ta photo', 'je vais envoyer tes photos',
+    'je vais diffuser', 'je vais tout balancer', 'je vais le dire a tout le monde', 'sinon je publie',
+    'sinon je montre', 'sinon j\'envoie', 'sinon je dis tout', 'si tu le dis a quelqu\'un',
+  ],
+  // Gros mots, insultes, racisme
+  auto: [
+    // Insultes (français)
+    'fils de pute', 'pute', 'putain', 'ptn', 'salope', 'salopard', 'salaud', 'connard', 'connasse', 'conne', 'con',
+    'encule', 'enculer', 'nique', 'niquer', 'ntm', 'ta gueule', 'ferme ta gueule', 'ftg', 'batard', 'merde', 'bite',
+    'couille', 'pd', 'pede', 'tapette', 'tafiole', 'gouine', 'enfoire', 'abruti', 'debile', 'cretin', 'attarde',
+    'gogol', 'mongol', 'gros porc', 'grosse vache', 'grosse truie', 'sac a merde', 'trou du cul', 'trouduc',
+    'branleur', 'petasse', 'pouffiasse', 'catin', 'garce',
+    // Racisme
+    'negro', 'negre', 'bougnoule', 'bicot', 'youpin', 'chinetoque',
+    // Insultes (anglais)
+    'fuck', 'fucking', 'fucker', 'motherfucker', 'fck', 'bitch', 'asshole', 'dick', 'cunt', 'whore',
+    'slut', 'bastard', 'nigger', 'nigga', 'retard', 'faggot', 'fag', 'stfu', 'va te faire',
+  ],
+};
+// Les alertes graves : en haut de la liste de l'admin, et une notification sur son téléphone
+const URGENT = ['auto-enfant', 'auto-detresse', 'auto-crime', 'auto-harcelement'];
+// Harcèlement aussi : la même personne qui envoie des insultes encore et encore dans une conversation
+const REPEAT_MAX = 3;           // à partir de 3 messages repérés...
+const REPEAT_WINDOW = DAY;      // ... en 24 heures
+const BAD_RE = Object.entries(DANGER).flatMap(([cat, words]) => words.map((w) => {
   const body = w.replace(/(.)\1+/g, '$1').split('').map((ch) => (/[a-z]/.test(ch) ? `${ch}+[._*-]*` : '[^a-z]*')).join('');
-  return { w, re: new RegExp(`(?<![a-z])${body}s*(?![a-z])`) };
-});
+  return { w, cat, re: new RegExp(`(?<![a-z])${body}s*(?![a-z])`) };
+}));
 const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
-// Les gros mots trouvés dans un texte (liste vide si tout va bien)
+// Ce qui est trouvé dans un texte : { cat (la liste la plus grave), words } ou null si tout va bien
 function badWords(text) {
-  if (!text) return [];
-  const t = String(text).toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '')
+  if (!text) return null;
+  const t = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[’`´]/g, '\'').replace(/[013457@$]/g, (ch) => LEET[ch]);
-  return BAD_RE.filter((b) => b.re.test(t)).map((b) => b.w);
+  const hits = BAD_RE.filter((b) => b.re.test(t));
+  if (!hits.length) return null;
+  return { cat: hits[0].cat, words: [...new Set(hits.map((b) => b.w))] };
 }
 
 // ---------- Notifications "Web Push" (même quand Papote est fermé) ----------
@@ -478,10 +536,10 @@ export class Papote extends DurableObject {
   sendReportCount() {
     this.sendTo(this.adminUids(), { t: 'reports', count: this.pendingReports() });
   }
-  // Les messages autour d'un message signalé (10 avant, 5 après), en texte seulement :
+  // Les messages autour d'un message signalé (10 avant, 10 après), en texte seulement :
   // c'est la personne qui signale (membre de la conversation) qui choisit de les montrer à l'admin.
   // Pas les messages qu'elle a cachés "pour moi", ni les photos (juste « 📷 Photo »).
-  reportContext(chatId, seq, reporter, before = 10) {
+  reportContext(chatId, seq, reporter, before = 1000, after = 1000) {
     const pick = (where, order, n) => this.all(
       `SELECT m.id, m.from_uid, m.text, m.at, m.blob_id, m.gif, m.sticker, m.poll, m.game, m.once, b.kind, u.username
        FROM messages m LEFT JOIN blobs b ON b.id = m.blob_id LEFT JOIN users u ON u.uid = m.from_uid
@@ -489,7 +547,7 @@ export class Papote extends DurableObject {
          AND m.id NOT IN (SELECT msg_id FROM hidden WHERE uid = ?)
        ORDER BY m.seq ${order} LIMIT ${n}`, chatId, seq, reporter,
     );
-    const rows = [...pick('m.seq < ?', 'DESC', before).reverse(), ...pick('m.seq >= ?', 'ASC', 6)];
+    const rows = [...pick('m.seq < ?', 'DESC', before).reverse(), ...pick('m.seq >= ?', 'ASC', after + 1)]; // after + 1 : le message signalé lui-même, puis ceux d'après
     return rows.map((m) => {
       let t = m.text || '';
       if (m.once) t = '📷 Photo à voir une fois';
@@ -506,19 +564,39 @@ export class Papote extends DurableObject {
   autoReport(chatId, msgId, text) {
     try {
       const found = badWords(text);
-      if (!found.length) return;
+      if (!found) return;
       const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), msgId, chatId);
       if (!r || r.deleted) return;
       const label = this.labelOf(r);
       const snap = label ? `[${label}] ${r.text || ''}` : r.text || text;
+      const author = this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?';
+      let cat = found.cat;
+      let note = `Mots repérés : ${found.words.join(', ')}`;
+      // Insultes à répétition dans la même conversation = harcèlement
+      const before = this.one(
+        `SELECT COUNT(*) AS n FROM reports WHERE reporter = 'auto' AND chat_id = ? AND author = ? AND msg_id != ? AND at > ?
+         AND reason IN ('auto', 'auto-harcelement')`,
+        chatId, r.from_uid, r.id, Date.now() - REPEAT_WINDOW,
+      )?.n || 0;
+      const repeated = before + 1 >= REPEAT_MAX && (cat === 'auto' || cat === 'auto-harcelement');
+      if (repeated) {
+        cat = 'auto-harcelement';
+        note = `${before + 1}ᵉ message insultant de ${author} dans cette conversation en 24 h. ${note}`;
+      }
       this.sql.exec(
         `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
-         VALUES (?, 'auto', ?, ?, 'auto', ?, ?, ?, 0, ?, ?)`,
-        r.id, chatId, r.from_uid, `Mots repérés : ${found.join(', ')}`.slice(0, 300), String(snap).trim().slice(0, 1000), Date.now(),
-        this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?',
-        JSON.stringify(this.reportContext(chatId, r.seq, 'auto', 30)),
+         VALUES (?, 'auto', ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+        r.id, chatId, r.from_uid, cat, note.slice(0, 300), String(snap).trim().slice(0, 1000), Date.now(),
+        author, JSON.stringify(this.reportContext(chatId, r.seq, 'auto')),
       );
       this.sendReportCount();
+      // Grave (enfant en danger, détresse, crime, harcèlement) : notification sur le téléphone de l'admin.
+      // Insultes à répétition : une seule notification (au 3ᵉ message), pas à chaque fois.
+      const notifyNow = URGENT.includes(cat) && (!repeated || found.cat !== 'auto' || before + 1 === REPEAT_MAX);
+      if (notifyNow) {
+        const what = { 'auto-enfant': 'Danger pour un enfant', 'auto-detresse': 'Quelqu’un va très mal', 'auto-crime': 'Crime ou menace grave', 'auto-harcelement': 'Harcèlement' }[cat];
+        this.notify(this.adminUids(), { title: `🚨 ${what}`, body: `Message de ${author} repéré. Ouvre le tableau de bord admin.`, tag: 'reports' });
+      }
     } catch (err) {
       console.error('autoReport', err); // jamais bloquer l'envoi du message
     }
@@ -1751,7 +1829,7 @@ const OPS = {
     // On garde les signalements traités 1 an (preuve en cas de souci), puis on les efface
     this.purgeOld();
     const rows = this.all(
-      `SELECT r.*, m.deleted AS gone, COALESCE(a.username, r.author_name) AS author_label, a.banned_at AS author_banned, p.username AS reporter_name,
+      `SELECT r.*, m.deleted AS gone, m.seq AS seq, COALESCE(a.username, r.author_name) AS author_label, a.banned_at AS author_banned, p.username AS reporter_name,
        (SELECT COUNT(*) FROM evidence e WHERE e.msg_id = r.msg_id) AS kept,
        (SELECT 1 FROM users x WHERE x.uid = r.author) AS author_exists
        FROM reports r LEFT JOIN messages m ON m.id = r.msg_id
@@ -1768,6 +1846,8 @@ const OPS = {
           text: r.snapshot, gone: r.gone !== 0, at: r.at, reasons: [], notes: [], by: [],
         };
         byMsg.set(r.msg_id, it);
+        // Pour relire la conversation maintenant (et voir les 10 messages écrits APRÈS)
+        it.live = r.seq != null ? { chatId: r.chat_id, seq: r.seq, reporter: r.reporter } : null;
       }
       it.at = Math.max(it.at, r.at);
       if (!it.reasons.includes(r.reason)) it.reasons.push(r.reason);
@@ -1776,7 +1856,19 @@ const OPS = {
       if (r.note) it.notes.push(r.note);
       it.by.push(r.reporter === 'auto' ? 'la détection automatique' : r.reporter_name || '?');
     }
-    return [...byMsg.values()].sort((a, b) => b.at - a.at); // les plus récents en haut
+    // La conversation autour : 10 messages avant et 10 après, relue maintenant.
+    // On garde aussi ceux qui étaient là au moment du signalement (même s'ils ont été effacés depuis).
+    for (const it of byMsg.values()) {
+      if (it.live) {
+        const now = this.reportContext(it.live.chatId, it.live.seq, it.live.reporter, 10, 10);
+        const all = new Map([...it.context, ...now].map((c) => [c.id, c]));
+        it.context = [...all.values()].sort((a, b) => (a.at || 0) - (b.at || 0));
+      }
+      delete it.live;
+    }
+    // Les alertes graves d'abord, puis les plus récents en haut
+    const urgent = (it) => (it.reasons.some((x) => URGENT.includes(x)) ? 1 : 0);
+    return [...byMsg.values()].sort((a, b) => urgent(b) - urgent(a) || b.at - a.at);
   },
 
   // L'admin : supprimer le message signalé pour tout le monde, ou classer le signalement

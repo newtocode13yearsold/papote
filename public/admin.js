@@ -17,7 +17,18 @@ const REASONS = {
   menace: 'Menace ou violence',
   haine: 'Racisme ou haine',
   autre: 'Autre chose qui ne respecte pas les règles',
-  auto: '🤖 Gros mot ou harcèlement repéré automatiquement',
+  auto: '🤖 Gros mot ou insulte repéré automatiquement',
+  'auto-harcelement': '🚨 Harcèlement (moqueries, rejet, menaces, chantage, insultes à répétition) repéré automatiquement',
+  'auto-enfant': '🚨 Danger pour un enfant (photos, secret, rencontre…) repéré automatiquement',
+  'auto-detresse': '🚨 Quelqu’un va très mal (envie de mourir…) repéré automatiquement',
+  'auto-crime': '🚨 Crime ou menace grave (drogue, arme, vol…) repéré automatiquement',
+};
+// Que faire quand c'est grave
+const URGENT_HELP = {
+  'auto-enfant': '🚨 Si c’est vrai, c’est très grave : parles-en tout de suite à un adulte de confiance. Ne garde pas et n’envoie à personne les photos. Signale-le à la police (17) ou sur internet-signalement.gouv.fr. Enfant en danger : 119 (gratuit, jour et nuit).',
+  'auto-detresse': '🚨 Cette personne a peut-être besoin d’aide tout de suite : parles-en à un adulte de confiance. Numéro national de prévention du suicide : 3114 (gratuit, jour et nuit). Urgence : 15 ou 112.',
+  'auto-crime': '🚨 Si c’est sérieux, parles-en à un adulte de confiance. Danger immédiat : police 17 ou 112.',
+  'auto-harcelement': '🚨 Harcèlement : regarde toute la conversation. Tu peux supprimer les messages et bannir le compte. Parles-en à la personne harcelée et à un adulte de confiance. Numéro contre le harcèlement : 3018 (gratuit, anonyme, 7 jours sur 7).',
 };
 const ERRORS = {
   refused: 'Impossible : on ne peut pas faire ça à soi-même ni à un admin.',
@@ -333,8 +344,9 @@ function renderReports() {
     card.append(top);
 
     const why = mk('div', 'adm-reasons');
-    for (const r of it.reasons) why.append(mk('span', 'tag warn', '🚩 ' + (REASONS[r] || r)));
+    for (const r of it.reasons) why.append(mk('span', 'tag ' + (URGENT_HELP[r] ? 'bad' : 'warn'), (URGENT_HELP[r] ? '' : '🚩 ') + (REASONS[r] || r)));
     card.append(why);
+    for (const r of it.reasons) if (URGENT_HELP[r]) card.append(mk('p', 'adm-info adm-urgent', URGENT_HELP[r]));
     for (const n of it.notes) card.append(mk('blockquote', 'adm-quote', `« ${n} »`));
 
     // La conversation autour du message signalé
