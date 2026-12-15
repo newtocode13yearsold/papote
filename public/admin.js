@@ -32,7 +32,7 @@ const URGENT_HELP = {
 };
 const ERRORS = {
   refused: 'Impossible : on ne peut pas faire ça à soi-même ni à un admin.',
-  'not-found': 'Ce compte ou ce message n’existe plus.',
+  'not-found': 'Ça n’existe plus (compte, message ou membre du groupe).',
   network: 'Pas de connexion. Réessaie.',
   'too-many': 'Trop d’essais. Attends un peu.',
 };
@@ -40,6 +40,7 @@ const errText = (err) => ERRORS[err?.code] || 'Ça n’a pas marché. Réessaie.
 
 let data = null;      // { users, stats }
 let reports = [];
+let groups = [];
 let filter = 'all';
 let tab = 'home';
 
@@ -177,6 +178,25 @@ async function moderate(it, action) {
   } catch (err) { toast(errText(err), 'bad'); }
 }
 
+async function kick(g, m) {
+  const last = g.members.length <= 1;
+  const okd = await ask({
+    icon: '👋', title: `Retirer ${m.username} de « ${g.title} » ?`, ok: last ? 'Retirer et supprimer le groupe' : 'Retirer', danger: true,
+    text: last
+      ? [mk('p', 'adm-warn', `${m.username} est le dernier membre : le groupe et ses messages seront supprimés pour toujours.`)]
+      : [
+        `${m.username} ne verra plus ce groupe ni ses messages. Les messages déjà envoyés restent pour les autres.`,
+        'Son compte n’est pas banni. Un ami qui est encore dans le groupe pourra l’y ajouter de nouveau.',
+      ],
+  });
+  if (!okd) return;
+  try {
+    await api.call('adminKick', { chatId: g.id, other: m.uid });
+    toast(`👋 ${m.username} n’est plus dans « ${g.title} ».`, 'ok');
+  } catch (err) { toast(errText(err), 'bad'); }
+  await refresh().catch(() => {});
+}
+
 // ---------- Menu ⋯ d'un compte ----------
 const menu = $('userMenu');
 function openMenu(btn, u) {
@@ -186,6 +206,7 @@ function openMenu(btn, u) {
     b.onclick = () => { closeMenu(); fn(); };
     menu.append(b);
   };
+  item('👪  Voir ses groupes', () => { $('groupSearch').value = u.username; show('groups'); });
   item('🔑  Lien nouveau mot de passe', () => resetLink(u));
   if (!u.admin && !u.me) {
     if (u.banned) item('✅  Débannir', () => ban(u, false));
@@ -253,7 +274,7 @@ function renderHome() {
     ['🟢', s.online, 'en ligne', 'maintenant', () => { filter = 'online'; show('users'); }],
     ['☀️', s.activeToday, 'actifs', 'dans les dernières 24 h'],
     ['💬', s.messagesToday, 'messages', 'dans les dernières 24 h · voir les stats', () => show('stats')],
-    ['👪', s.groups, 'groupes', ''],
+    ['👪', s.groups, 'groupes', '', () => { $('groupSearch').value = ''; show('groups'); }],
     ['🚩', s.reports, 'à traiter', `${s.reportsDone} déjà traités`, () => show('reports'), s.reports ? 'hot' : ''],
     ['⛔', s.banned, 'bannis', '', () => { filter = 'banned'; show('users'); }],
   ];
@@ -318,6 +339,39 @@ function renderUsers() {
       quick,
     );
     return row;
+  }));
+}
+
+function renderGroups() {
+  const q = $('groupSearch').value.trim().replace(/^@/, '').toLowerCase();
+  const list = groups.filter((g) => !q || g.title.toLowerCase().includes(q) || g.members.some((m) => m.username.toLowerCase().includes(q)));
+  if (!list.length) {
+    $('groupList').replaceChildren(mk('p', 'adm-empty', q ? `Aucun groupe trouvé pour « ${q} ».` : 'Aucun groupe pour le moment.'));
+    return;
+  }
+  $('groupList').replaceChildren(...list.map((g) => {
+    const card = mk('article', 'adm-panel');
+    card.append(mk('h2', 'adm-group-title', g.title),
+      mk('p', 'adm-muted adm-group-sub', `${plural(g.members.length, 'membre', 'membres')} · créé le ${day(g.createdAt)}`));
+    const ul = mk('ul', 'adm-mini');
+    for (const m of g.members) {
+      const li = mk('li', 'adm-mini-row adm-group-row');
+      const who = mk('div', 'adm-who');
+      const line = mk('div', 'adm-who-line');
+      line.append(mk('strong', '', m.username), ...badges(m));
+      if (m.uid === g.createdBy) line.append(mk('span', 'tag', 'a créé le groupe'));
+      who.append(avatar(m.username, 'sm'), line);
+      li.append(who);
+      if (m.me || !m.admin) {
+        const b = mk('button', 'btn tiny danger', 'Retirer'); b.type = 'button';
+        b.setAttribute('aria-label', `Retirer ${m.username} de ${g.title}`);
+        b.onclick = () => kick(g, m);
+        li.append(b);
+      }
+      ul.append(li);
+    }
+    card.append(ul);
+    return card;
   }));
 }
 
@@ -404,6 +458,7 @@ function render() {
   renderCounts();
   if (tab === 'home') renderHome();
   if (tab === 'users') renderUsers();
+  if (tab === 'groups') renderGroups();
   if (tab === 'reports') renderReports();
   if (tab === 'stats') renderStats();
 }
@@ -837,12 +892,14 @@ function show(name, push = true) {
   document.querySelectorAll('.adm-view').forEach((v) => { v.hidden = v.id !== 'view-' + name; });
   if (push && location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
   render();
+  if (name === 'groups') refresh().catch(() => toast(errText({}), 'bad')); // les groupes changent sans prévenir cette page
   if (name === 'stats') loadStats().catch(() => toast(errText({}), 'bad'));
   scrollTo(0, 0);
 }
 document.querySelectorAll('[data-tab]').forEach((b) => b.addEventListener('click', () => show(b.dataset.tab)));
 document.querySelectorAll('[data-filter]').forEach((b) => b.addEventListener('click', () => { filter = b.dataset.filter; renderUsers(); }));
 $('userSearch').addEventListener('input', renderUsers);
+$('groupSearch').addEventListener('input', renderGroups);
 $('themeBtn').addEventListener('click', () => window.PapoteTheme.set({ theme: window.PapoteTheme.isDark() ? 'light' : 'dark' }));
 
 // ---------- Charger ----------
@@ -851,8 +908,8 @@ async function refresh() {
   if (loading) return loading;
   loading = (async () => {
     try {
-      const [o, r] = await Promise.all([api.call('adminOverview'), api.call('adminReports')]);
-      data = o; reports = r;
+      const [o, r, g] = await Promise.all([api.call('adminOverview'), api.call('adminReports'), api.call('adminGroups')]);
+      data = o; reports = r; groups = g;
       render();
     } finally { loading = null; }
   })();
@@ -883,7 +940,7 @@ async function onReady() {
     $('gate').hidden = true;
     $('app').hidden = false;
     const want = location.hash.slice(1);
-    show(['home', 'stats', 'reports', 'users', 'help'].includes(want) ? want : 'home', false);
+    show(['home', 'stats', 'reports', 'users', 'groups', 'help'].includes(want) ? want : 'home', false);
   }
 }
 

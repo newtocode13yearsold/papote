@@ -1967,6 +1967,40 @@ const OPS = {
       },
     };
   },
+  // L'admin : la liste des groupes et de leurs membres (jamais les messages)
+  adminGroups(uid) {
+    must(this.isAdmin(uid));
+    const admins = this.adminEmails();
+    const groups = new Map(this.all(
+      'SELECT id, title, created_by, created_at FROM chats WHERE is_group = 1 ORDER BY title COLLATE NOCASE, created_at',
+    ).map((c) => [c.id, { id: c.id, title: c.title || 'Groupe', createdAt: c.created_at, createdBy: c.created_by, members: [] }]));
+    for (const m of this.all(
+      `SELECT m.chat_id, u.uid, u.username, u.email, u.banned_at FROM members m
+       JOIN chats c ON c.id = m.chat_id AND c.is_group = 1
+       JOIN users u ON u.uid = m.uid ORDER BY u.username_lower`,
+    )) {
+      groups.get(m.chat_id)?.members.push({
+        uid: m.uid, username: m.username, banned: !!m.banned_at, admin: admins.includes(m.email), me: m.uid === uid,
+      });
+    }
+    return [...groups.values()];
+  },
+  // L'admin : retirer quelqu'un d'un groupe (ses messages restent). Le dernier membre retiré = groupe supprimé.
+  adminKick(uid, { chatId, other }) {
+    must(this.isAdmin(uid));
+    const c = this.chatRow(chatId);
+    must(c && c.is_group && typeof other === 'string' && this.isMember(chatId, other), 'not-found');
+    const u = this.one('SELECT username, email FROM users WHERE uid = ?', other);
+    must(other === uid || !this.adminEmails().includes(u?.email), 'refused');
+    const inCall = this.ctx.getWebSockets(other).filter((ws) => ws.deserializeAttachment()?.gcall?.chatId === chatId);
+    for (const ws of inCall) ws.serializeAttachment({ ...ws.deserializeAttachment(), gcall: null });
+    // Prévenu d'abord : son appli ferme la conversation (et l'appel de groupe s'il est dedans)
+    this.sendTo([other], { t: 'chatGone', id: chatId, kicked: c.title || 'Groupe' });
+    if (this.memberUids(chatId).length <= 1) { this.deleteChat(chatId); return; }
+    this.sql.exec('DELETE FROM members WHERE chat_id = ? AND uid = ?', chatId, other);
+    this.pushChat(chatId);
+    if (inCall.length) this.sendGcall(chatId, { left: other });
+  },
   // L'admin : les statistiques. Seulement des chiffres : jamais le texte des messages,
   // ni les noms des groupes, ni qui écrit à qui.
   // from : début de la période choisie (0 = depuis le début).

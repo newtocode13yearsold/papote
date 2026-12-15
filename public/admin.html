@@ -53,6 +53,10 @@
           <svg viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21a7 7 0 0 1 14 0M17 4a4 4 0 0 1 0 8M22 21a7 7 0 0 0-4-6.3"/></svg>
           <span>Comptes</span>
         </button>
+        <button class="adm-tab" type="button" role="tab" data-tab="groups">
+          <svg viewBox="0 0 24 24"><path d="M4 5h11v8H9l-3 3v-3H4zM18 9h2v8h-2v3l-3-3h-4"/></svg>
+          <span>Groupes</span>
+        </button>
         <button class="adm-tab" type="button" role="tab" data-tab="help">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5h.01"/></svg>
           <span>Cas grave</span>
@@ -138,6 +142,23 @@
           </div>
         </div>
         <div class="adm-table" id="userTable" role="table" aria-label="Comptes"></div>
+      </section>
+
+      <!-- Groupes -->
+      <section class="adm-view" id="view-groups" hidden>
+        <header class="adm-head">
+          <div>
+            <h1>Groupes</h1>
+            <p class="adm-sub">Tous les groupes et leurs membres. Tu peux retirer quelqu’un d’un groupe. Tu ne vois jamais les messages.</p>
+          </div>
+        </header>
+        <div class="adm-tools">
+          <label class="adm-search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3"/></svg>
+            <input type="search" id="groupSearch" placeholder="Chercher un groupe ou un pseudo" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Chercher un groupe ou un pseudo">
+          </label>
+        </div>
+        <div class="adm-groups" id="groupList"></div>
       </section>
 
       <!-- Cas grave -->

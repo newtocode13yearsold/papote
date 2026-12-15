@@ -388,7 +388,7 @@ function onServer(ev) {
   switch (ev.t) {
     case 'ready': onReady(ev); break;
     case 'chat': onChat(ev.chat); break;
-    case 'chatGone': onChatGone(ev.id); break;
+    case 'chatGone': onChatGone(ev.id, ev.kicked); break;
     case 'msg': onMsg(ev.chatId, ev.msg); break;
     case 'msgUpd': onMsg(ev.chatId, ev.msg, true); break;
     case 'person': onPerson(ev.person); break;
@@ -518,10 +518,16 @@ function onChat(c) {
   if (openChatId === c.id) { renderChatState(c); paintSeen(); markSeen(c.id); }
 }
 
-function onChatGone(id) {
+function onChatGone(id, kicked = '') {
+  const known = chats.some((c) => c.id === id);
   chats = chats.filter((c) => c.id !== id);
   knownLastAt.delete(id);
-  if (openChatId === id) { closeChat(); toast('Cette conversation a été supprimée.'); }
+  delete gcalls[id];
+  if (call?.chatId === id) endCall(); // on ne reste pas dans l'appel d'une conversation qu'on n'a plus
+  const open = openChatId === id;
+  if (open) closeChat();
+  if (kicked && known) toast(`L’admin de Papote t’a retiré du groupe « ${kicked} ».`);
+  else if (open) toast('Cette conversation a été supprimée.');
   renderLists();
 }
 

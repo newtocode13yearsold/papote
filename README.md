@@ -29,6 +29,8 @@ Et aussi :
   (les photos signalées ne lui sont jamais montrées, seulement le texte).
 - **Bannir** : l'admin peut bannir un compte (*Personnaliser → Comptes bannis*, ou depuis un message signalé).
   Le compte est déconnecté partout et ne peut plus se reconnecter.
+- **Retirer quelqu'un d'un groupe** : dans le tableau de bord admin → *Groupes*, l'admin voit les groupes et
+  leurs membres (jamais les messages) et peut retirer quelqu'un. Ses messages restent, son compte aussi.
 - **Supprimer un compte pour toujours** : l'admin peut aussi effacer un compte (il faut retaper le pseudo
   pour confirmer). Son compte, ses conversations seul à seul et ses messages dans les groupes disparaissent ;
   les signalements et les preuves restent.
