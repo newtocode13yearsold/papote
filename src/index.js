@@ -536,10 +536,10 @@ export class Papote extends DurableObject {
   sendReportCount() {
     this.sendTo(this.adminUids(), { t: 'reports', count: this.pendingReports() });
   }
-  // Les messages autour d'un message signalé (10 avant, 10 après), en texte seulement :
+  // Les messages autour d'un message signalé (10000 avant, 10000 après), en texte seulement :
   // c'est la personne qui signale (membre de la conversation) qui choisit de les montrer à l'admin.
   // Pas les messages qu'elle a cachés "pour moi", ni les photos (juste « 📷 Photo »).
-  reportContext(chatId, seq, reporter, before = 1000, after = 1000) {
+  reportContext(chatId, seq, reporter, before = 10000, after = 10000) {
     const pick = (where, order, n) => this.all(
       `SELECT m.id, m.from_uid, m.text, m.at, m.blob_id, m.gif, m.sticker, m.poll, m.game, m.once, b.kind, u.username
        FROM messages m LEFT JOIN blobs b ON b.id = m.blob_id LEFT JOIN users u ON u.uid = m.from_uid
@@ -558,6 +558,25 @@ export class Papote extends DurableObject {
       else if (m.poll) t = `📊 Sondage${t ? ' · ' + t : ''}`;
       return { id: m.id, who: m.username || '?', text: t.slice(0, 500), at: m.at };
     });
+  }
+  // Pour garder le contexte dans un signalement : la base refuse plus de 2 Mo d'un coup.
+  // Si c'est trop gros, on enlève les messages les plus loin du message signalé.
+  // (L'admin voit quand même tout : la conversation est relue quand il ouvre le tableau de bord.)
+  contextJson(ctx, msgId, max = 1500000) {
+    let json = JSON.stringify(ctx);
+    if (json.length <= max) return json;
+    const at = Math.max(0, ctx.findIndex((c) => c.id === msgId));
+    const keep = new Set([at]);
+    let size = 2 + JSON.stringify(ctx[at]).length;
+    for (let d = 1; d < ctx.length; d++) {
+      for (const i of [at - d, at + d]) {
+        if (i < 0 || i >= ctx.length) continue;
+        const n = JSON.stringify(ctx[i]).length + 1;
+        if (size + n > max) return JSON.stringify(ctx.filter((_, k) => keep.has(k)));
+        keep.add(i); size += n;
+      }
+    }
+    return JSON.stringify(ctx.filter((_, k) => keep.has(k)));
   }
   // Un message avec des gros mots ou du harcèlement : il part tout seul dans les signalements
   // de l'admin, avec les 30 messages d'avant de la conversation.
@@ -587,7 +606,7 @@ export class Papote extends DurableObject {
         `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
          VALUES (?, 'auto', ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         r.id, chatId, r.from_uid, cat, note.slice(0, 300), String(snap).trim().slice(0, 1000), Date.now(),
-        author, JSON.stringify(this.reportContext(chatId, r.seq, 'auto')),
+        author, this.contextJson(this.reportContext(chatId, r.seq, 'auto'), r.id),
       );
       this.sendReportCount();
       // Grave (enfant en danger, détresse, crime, harcèlement) : notification sur le téléphone de l'admin.
@@ -1812,7 +1831,7 @@ const OPS = {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       r.id, uid, chatId, r.from_uid, reason, String(note || '').trim().slice(0, 300), snap.trim().slice(0, 1000), Date.now(),
       this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?',
-      JSON.stringify(this.reportContext(chatId, r.seq, uid)),
+      this.contextJson(this.reportContext(chatId, r.seq, uid), r.id),
     );
     this.sendReportCount();
     return { admins: this.adminNames().length > 0 };
@@ -1856,11 +1875,11 @@ const OPS = {
       if (r.note) it.notes.push(r.note);
       it.by.push(r.reporter === 'auto' ? 'la détection automatique' : r.reporter_name || '?');
     }
-    // La conversation autour : 10 messages avant et 10 après, relue maintenant.
+    // La conversation autour : 10000 messages avant et 10000 après, relue maintenant.
     // On garde aussi ceux qui étaient là au moment du signalement (même s'ils ont été effacés depuis).
     for (const it of byMsg.values()) {
       if (it.live) {
-        const now = this.reportContext(it.live.chatId, it.live.seq, it.live.reporter, 10, 10);
+        const now = this.reportContext(it.live.chatId, it.live.seq, it.live.reporter, 10000, 10000);
         const all = new Map([...it.context, ...now].map((c) => [c.id, c]));
         it.context = [...all.values()].sort((a, b) => (a.at || 0) - (b.at || 0));
       }
