@@ -2,6 +2,7 @@
 // Le serveur tourne sur Cloudflare (voir src/index.js) ; api.js s'occupe de lui parler :
 // comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
 import { api, newId } from './api.js';
+import { findDanger } from './safety.js';
 
 const $ = (id) => document.getElementById(id);
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -26,6 +27,7 @@ let stars = [];         // ids de mes messages enregistrés ⭐
 let archived = [];      // conversations archivées
 let nicks = {};         // uid -> surnom que je lui ai donné (moi seul le vois)
 let scheduled = [];     // mes messages programmés [{ id, chatId, text, at }]
+let invites = [];       // invitations dans des groupes [{ chatId, title, by, members }]
 let showArchived = false; // la liste des archivées est dépliée
 const serverNow = () => Date.now() + serverOffset;
 
@@ -99,6 +101,7 @@ function friendlyError(err) {
     banned: 'Ce compte a été suspendu par l’admin de Papote parce qu’il ne respectait pas les règles.',
     network: 'Pas de connexion internet.',
     'already-sent': 'Demande déjà envoyée, attends sa réponse.',
+    limited: 'Ton compte a été signalé par plusieurs personnes : tu ne peux plus envoyer de demandes d’ami tant que l’admin n’a pas vérifié.',
     'already-friends': 'Vous êtes déjà amis.',
     'not-found': 'Introuvable.',
     'not-friends': 'Tu ne peux ajouter que tes amis.',
@@ -394,6 +397,7 @@ function onServer(ev) {
     case 'person': onPerson(ev.person); break;
     case 'status': onStatus(ev); break;
     case 'typing': onTyping(ev.chatId, ev.uid); break;
+    case 'invites': onInvites(ev.list || []); break;
     case 'pins': pins = ev.pins || []; renderLists(); paintPinBtn(); break;
     case 'msgGone': onMsgGone(ev.chatId, ev.id); break;
     case 'muted': muted = ev.muted || []; renderLists(); paintChatFlags(); break;
@@ -468,6 +472,7 @@ function onReady(s) {
   friendStatus.clear();
   for (const [uid, st] of Object.entries(s.status || {})) friendStatus.set(uid, st);
   chats = s.chats.sort(byLast);
+  invites = s.invites || [];
   gcalls = s.gcalls || {};
   rejoinGroupCall(); // la connexion est revenue pendant un appel de groupe
   // Ce qui est arrivé pendant la coupure (sons et notifications)
@@ -607,7 +612,7 @@ function cleanup() {
   closeEmojiPanel();
   cancelRecording();
   endCall(null, { silent: true });
-  muted = []; blocks = []; walls = {}; stickers = []; gcalls = {};
+  invites = []; muted = []; blocks = []; walls = {}; stickers = []; gcalls = {};
   stars = []; archived = []; nicks = {}; scheduled = []; showArchived = false;
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
@@ -678,7 +683,7 @@ function renderLists() {
     info.append(n, s);
     const actions = document.createElement('div'); actions.className = 'actions';
     const yes = document.createElement('button'); yes.className = 'btn primary tiny'; yes.textContent = 'Accepter';
-    yes.onclick = () => acceptRequest(c);
+    yes.onclick = () => askAccept(c);
     const no = document.createElement('button'); no.className = 'btn ghost tiny'; no.textContent = 'Refuser';
     no.onclick = () => removeChat(c, false);
     actions.append(yes, no);
@@ -698,7 +703,17 @@ function renderLists() {
     li.append(av, info, cancel);
     reqList.append(li);
   }
-  $('requestsBox').hidden = incoming.length + outgoing.length === 0;
+  for (const inv of invites) {
+    const li = mk('li', 'request');
+    const av = mk('span', 'avatar'); paintAvatar(av, inv.title);
+    const info = mk('div', 'info');
+    info.append(mk('strong', '', inv.title), mk('small', '', `${inv.by} t’invite dans ce groupe`));
+    const see = mk('button', 'btn primary tiny', 'Voir'); see.type = 'button';
+    see.onclick = () => openInvite(inv);
+    li.append(av, info, see);
+    reqList.append(li);
+  }
+  $('requestsBox').hidden = incoming.length + outgoing.length + invites.length === 0;
 
   const shownChats = showArchived ? [...friends, ...archivedChats] : friends;
   shownChats.forEach((c, idx) => {
@@ -773,7 +788,7 @@ function renderLists() {
 
   // (les conversations archivées ou en silencieux ne comptent pas dans le titre de l'onglet)
   const unreadChats = friends.filter((c) => isUnread(c) && !isMuted(c.id)).length;
-  const total = unreadChats + incoming.length;
+  const total = unreadChats + incoming.length + invites.length;
   document.title = (total ? `(${total}) ` : '') + 'Papote — discute avec tes amis';
   // Le petit chiffre sur l'icône de l'appli installée
   try { if (total) navigator.setAppBadge?.(total)?.catch(() => {}); else navigator.clearAppBadge?.()?.catch(() => {}); } catch {}
@@ -783,7 +798,7 @@ function renderLists() {
 
 // ---------- Chercher quelqu'un par son pseudo ----------
 // La liste de tous les inscrits n'est jamais montrée : pour ajouter quelqu'un,
-// il faut connaître (au moins un bout de) son pseudo.
+// il faut connaître son pseudo exact. (Mes amis, eux, sont trouvés avec un bout de leur pseudo.)
 function chatIdWith(uid) { return [me.uid, uid].sort().join('_'); }
 
 let found = [];         // résultats de la recherche (venus du serveur)
@@ -794,7 +809,7 @@ function searchText() { return $('addForm').username.value.trim().replace(/^@/, 
 function findPeople() {
   clearTimeout(findTimer);
   const q = searchText();
-  if (q.length < 2 || !/^[a-z0-9_.]+$/.test(q)) { found = []; foundFor = q; renderPeople(); return; }
+  if (q.length < 3 || !/^[a-z0-9_.]+$/.test(q)) { found = []; foundFor = q; renderPeople(); return; }
   findTimer = setTimeout(async () => {
     try {
       const res = await api.call('findPeople', { q });
@@ -818,7 +833,10 @@ function renderPeople() {
   const box = $('peopleBox');
   box.hidden = !search;
   if (!search) return;
-  const shown = foundFor === search ? found : [];
+  // Mes amis (un bout du pseudo ou du surnom suffit), puis la personne qui a exactement ce pseudo
+  const mine = people.filter((p) => (isBlockedByMe(p.uid) || chats.some((x) => x.id === chatIdWith(p.uid)))
+    && (p.username.toLowerCase().includes(search) || (nicks[p.uid] || '').toLowerCase().includes(search))).slice(0, 10);
+  const shown = [...mine, ...(foundFor === search ? found.filter((p) => !mine.some((x) => x.uid === p.uid)) : [])];
 
   for (const p of shown) {
     const c = chats.find((x) => x.id === chatIdWith(p.uid));
@@ -844,7 +862,7 @@ function renderPeople() {
       li.append(t);
     } else if (c) {
       const b = document.createElement('button'); b.className = 'btn primary tiny'; b.textContent = 'Accepter';
-      b.onclick = () => acceptRequest(c);
+      b.onclick = () => askAccept(c);
       li.append(b);
     } else {
       const b = document.createElement('button'); b.className = 'btn primary tiny'; b.textContent = 'Ajouter';
@@ -866,10 +884,10 @@ function renderPeople() {
 
   const empty = $('noPeople');
   empty.hidden = shown.length > 0;
-  if (search.length < 2) empty.textContent = 'Tape au moins 2 lettres du pseudo.';
+  if (search.length < 3) empty.textContent = 'Tape le pseudo exact de ton ami.';
   else if (!/^[a-z0-9_.]+$/.test(search)) empty.textContent = 'Un pseudo n’a que des lettres, des chiffres, _ ou .';
   else if (foundFor !== search) empty.textContent = 'Recherche…';
-  else empty.textContent = `Personne ne s’appelle « ${search} ».`;
+  else empty.textContent = `Personne ne s’appelle exactement « ${search} ». Demande son pseudo à ton ami.`;
 }
 
 $('addForm').username.addEventListener('input', () => { setMsg($('addMsg'), ''); findPeople(); });
@@ -908,10 +926,9 @@ $('addForm').addEventListener('submit', async (e) => {
     if (existing) {
       if (existing.accepted) { openChat(chatId); return setMsg(msg, 'Vous êtes déjà amis.', true); }
       if (existing.requestedBy === me.uid) return setMsg(msg, 'Demande déjà envoyée, attends sa réponse.', true);
-      await acceptRequest(existing);
       input.value = '';
       findPeople();
-      return setMsg(msg, 'Vous êtes maintenant amis !', true);
+      return askAccept(existing);
     }
 
     await sendRequest(uid);
@@ -923,6 +940,71 @@ $('addForm').addEventListener('submit', async (e) => {
     setMsg(msg, friendlyError(err));
   }
 });
+
+// Avant d'accepter : est-ce que je connais vraiment cette personne ?
+async function askAccept(c) {
+  const name = otherName(c);
+  const uid = otherUid(c);
+  const common = mk('p', 'settings-note', 'Amis en commun : …');
+  const body = [
+    mk('p', '', `Est-ce que tu connais ${name} en vrai ?`),
+    common,
+    mk('p', 'settings-note', 'N’importe qui peut mentir sur son nom, sa photo ou son âge. Si tu as un doute, demande-lui en vrai si c’est bien son compte, ou refuse. Personne ne saura pourquoi.'),
+  ];
+  const block = mk('button', 'btn ghost small danger', 'Bloquer'); block.type = 'button';
+  block.onclick = () => { groupDialog.close(); setBlocked(uid, true); };
+  const no = mk('button', 'btn ghost small', 'Refuser'); no.type = 'button';
+  no.onclick = () => { groupDialog.close(); removeChat(c, false); };
+  const yes = mk('button', 'btn primary small', 'Oui, j’accepte'); yes.type = 'button';
+  yes.onclick = () => { groupDialog.close(); acceptRequest(c); };
+  openGroupDialog(`Demande d’ami de ${name}`, body, [block, no, yes]);
+  try {
+    const { names } = await api.call('mutual', { chatId: c.id });
+    if (names.length) common.textContent = `👥 ${names.length} ami${names.length > 1 ? 's' : ''} en commun : ${names.slice(0, 5).join(', ')}${names.length > 5 ? '…' : ''}`;
+    else { common.textContent = '⚠️ Vous n’avez aucun ami en commun. Fais bien attention.'; common.classList.add('warn-note'); }
+  } catch { common.textContent = 'Amis en commun : impossible de vérifier pour le moment.'; }
+}
+
+// Invitations dans un groupe : on voit qui est dedans avant d'accepter
+function onInvites(list) {
+  const fresh = list.filter((i) => !invites.some((x) => x.chatId === i.chatId));
+  invites = list;
+  renderLists();
+  if (!fresh.length || notifPref() === 'off') return;
+  playDing();
+  for (const i of fresh) showNotif('Invitation dans un groupe', `${i.by} t’invite dans « ${i.title} »`, null);
+}
+function openInvite(inv) {
+  const friends = new Set(friendChats().map((c) => c.names?.[otherUid(c)]));
+  const list = mk('ul', 'list member-list');
+  let strangers = 0;
+  for (const name of inv.members) {
+    const li = mk('li', 'member');
+    const av = mk('span', 'avatar'); paintAvatar(av, name);
+    li.append(av, mk('div', 'info', name));
+    if (friends.has(name)) li.append(mk('span', 'tag', 'ton ami'));
+    else strangers++;
+    list.append(li);
+  }
+  const body = [
+    mk('p', '', `${inv.by} t’invite dans « ${inv.title} ».`),
+    mk('h3', '', `Qui est dedans (${inv.members.length})`), list,
+  ];
+  if (strangers) body.push(mk('p', 'settings-note warn-note', `⚠️ ${strangers > 1 ? `${strangers} personnes ne sont pas tes amis` : 'Une personne n’est pas ton ami'} : tout le groupe pourra t’écrire.`));
+  const msg = mk('p', 'msg'); body.push(msg);
+  const answer = (yes) => async () => {
+    no.disabled = ok.disabled = true;
+    try {
+      await api.call('answerInvite', { chatId: inv.chatId, yes });
+      groupDialog.close();
+      if (yes) openChat(inv.chatId);
+    } catch (err) { no.disabled = ok.disabled = false; setMsg(msg, err?.code === 'not-found' ? 'Cette invitation n’existe plus.' : friendlyError(err)); }
+  };
+  const no = mk('button', 'btn ghost small', 'Refuser'); no.type = 'button';
+  const ok = mk('button', 'btn primary small', 'Entrer dans le groupe'); ok.type = 'button';
+  no.onclick = answer(false); ok.onclick = answer(true);
+  openGroupDialog('Invitation dans un groupe', body, [no, ok]);
+}
 
 async function acceptRequest(c) {
   try {
@@ -1300,6 +1382,11 @@ function renderMessages(msgs, { older = false } = {}) {
     box.append(d);
   }
   const group = isGroup(openC);
+  // Messages dangereux : repérés ici, sur mon appareil (rien n'est envoyé à l'admin)
+  const danger = findDanger(msgs.filter((m) => !m.deleted).map((m) => ({
+    id: m.id, from: m.from, at: toDate(m.at).getTime(), text: m.poll ? [m.poll.q, ...(m.poll.opts || []).map((o) => o?.text ?? o)].join(' \n ') : m.text,
+  })), me.uid);
+  const hints = hiddenHints();
   let lastDay = '';
   let lastFrom = '';
   for (const m of msgs) {
@@ -1405,10 +1492,54 @@ function renderMessages(msgs, { older = false } = {}) {
     const pill = reactionsPill(m);
     if (pill) { b.classList.add('has-reacts'); b.append(pill); }
     box.append(b);
+    if (danger.has(m.id) && !hints.includes(m.id)) box.append(dangerHint(m, danger.get(m.id)));
   }
   paintSeen();
   if (typingIn(openChatId).length) paintTyping(openChatId);
   if (!older && (nearBottom || msgs.at(-1)?.from === me.uid)) { box.scrollTop = box.scrollHeight; stickToBottom = true; }
+}
+
+// ---------- Alerte privée sous un message dangereux (visible par moi seul) ----------
+const DANGER_HINTS = {
+  enfant: ['Fais attention', 'Personne n’a le droit de te demander des photos intimes ou de garder un secret avec un adulte. Ne réponds pas, n’envoie rien et parles-en à un adulte de confiance.', [['119', 'Enfant en danger'], ['17', 'Police']], 'enfant'],
+  detresse: ['Quelqu’un va peut-être très mal', 'Ne reste pas seul avec ça : parles-en à un adulte de confiance. Au 3114, on écoute jour et nuit, gratuitement.', [['3114', 'Prévention du suicide'], ['15', 'Urgence']], 'autre'],
+  crime: ['Ce message parle peut-être de quelque chose de dangereux', 'Ne donne ni argent, ni mot de passe, ni adresse. Si on te menace, préviens un adulte de confiance.', [['17', 'Danger immédiat']], 'menace'],
+  harcelement: ['Ce message peut être du harcèlement', 'Ce n’est pas ta faute. Tu peux le signaler, bloquer la personne et en parler à un adulte de confiance.', [['3018', 'Harcèlement']], 'harcelement'],
+};
+const hintsKey = () => `papote_hints_${me.uid}`;
+function hiddenHints() { try { return JSON.parse(localStorage.getItem(hintsKey())) || []; } catch { return []; } }
+function hideHint(msgId) {
+  try { localStorage.setItem(hintsKey(), JSON.stringify([...hiddenHints(), msgId].slice(-300))); } catch {}
+  for (const el of document.querySelectorAll('.danger-hint')) if (el.dataset.for === msgId) el.remove();
+}
+function dangerHint(m, cat) {
+  const mine = m.from === me.uid;
+  const [title, text, phones, reason] = DANGER_HINTS[cat];
+  const el = mk('div', 'danger-hint' + (mine ? ' me' : ''));
+  el.setAttribute('role', 'note');
+  el.dataset.for = m.id;
+  el.append(mk('strong', '', mine ? '💜 Tu n’es pas seul' : `⚠️ ${title}`));
+  el.append(mk('p', '', mine ? 'Si tu vas mal, parles-en à quelqu’un de confiance. Au 3114, on t’écoute jour et nuit, gratuitement.' : text));
+  const row = mk('div', 'inline-row');
+  for (const [num, label] of phones) {
+    const a = mk('a', 'btn ghost tiny', `📞 ${num} · ${label}`); a.href = `tel:${num}`;
+    row.append(a);
+  }
+  if (!mine) {
+    const rep = mk('button', 'btn primary tiny', 'Signaler'); rep.type = 'button';
+    rep.onclick = () => reportMessage(m.id, reason);
+    row.append(rep);
+    if (!isBlockedByMe(m.from)) {
+      const bl = mk('button', 'btn ghost tiny', 'Bloquer'); bl.type = 'button';
+      bl.onclick = () => setBlocked(m.from, true);
+      row.append(bl);
+    }
+  }
+  const hide = mk('button', 'btn ghost tiny', 'Cacher'); hide.type = 'button';
+  hide.onclick = () => hideHint(m.id);
+  row.append(hide);
+  el.append(row, mk('small', '', 'Toi seul vois cette alerte. Rien n’a été envoyé à l’admin.'));
+  return el;
 }
 
 // Un message fait seulement d'1 à 3 emojis s'affiche en grand, sans bulle
@@ -2768,8 +2899,8 @@ function openNewGroup() {
   nameInput.setAttribute('aria-label', 'Nom du groupe');
   const picker = friendPicker();
   const msg = mk('p', 'msg');
-  const body = [mk('h3', '', 'Nom du groupe'), nameInput, mk('h3', '', 'Qui ajouter ?')];
-  if (picker.count) body.push(mk('p', 'settings-note', 'Coche les amis à ajouter. Tu pourras en ajouter d’autres plus tard.'), picker.el);
+  const body = [mk('h3', '', 'Nom du groupe'), nameInput, mk('h3', '', 'Qui inviter ?')];
+  if (picker.count) body.push(mk('p', 'settings-note', 'Coche les amis à inviter : ils entrent dans le groupe quand ils acceptent. Tu pourras en inviter d’autres plus tard.'), picker.el);
   else body.push(mk('p', 'settings-note', 'Tu n’as pas encore d’amis à ajouter : crée le groupe quand même, et ajoute-les plus tard (cherche d’abord leur pseudo dans la barre de recherche).'));
   body.push(msg);
 
@@ -2787,7 +2918,7 @@ function openNewGroup() {
       const { chatId } = await api.call('createGroup', { title, members: uids });
       groupDialog.close();
       openChat(chatId);
-      toast(`Groupe « ${title} » créé !`);
+      toast(uids.length ? `Groupe « ${title} » créé ! Tes amis ont reçu une invitation.` : `Groupe « ${title} » créé !`);
     } catch (err) {
       console.error(err);
       create.disabled = false;
@@ -2835,33 +2966,40 @@ function openGroupInfo(chatId) {
     if (uid === c.createdBy) li.append(mk('span', 'tag', 'a créé le groupe'));
     members.append(li);
   }
+  const invited = c.invited || [];
+  for (const p of invited) {
+    const li = mk('li', 'member');
+    const av = mk('span', 'avatar'); paintAvatar(av, p.username, p.uid);
+    li.append(av, mk('div', 'info', p.username), mk('span', 'tag', 'invitation envoyée'));
+    members.append(li);
+  }
 
-  // Ajouter des amis
-  const picker = friendPicker(new Set(c.members));
-  const add = mk('button', 'btn primary small', 'Ajouter au groupe'); add.type = 'button';
+  // Inviter des amis
+  const picker = friendPicker(new Set([...c.members, ...invited.map((p) => p.uid)]));
+  const add = mk('button', 'btn primary small', 'Inviter dans le groupe'); add.type = 'button';
   add.onclick = async () => {
     const uids = picker.selected();
-    if (!uids.length) { setMsg(msg, 'Coche les amis à ajouter.'); return; }
-    if (c.members.length + uids.length > GROUP_MAX) { setMsg(msg, `${GROUP_MAX} personnes maximum dans un groupe.`); return; }
+    if (!uids.length) { setMsg(msg, 'Coche les amis à inviter.'); return; }
+    if (c.members.length + invited.length + uids.length > GROUP_MAX) { setMsg(msg, `${GROUP_MAX} personnes maximum dans un groupe.`); return; }
     add.disabled = true;
     try {
       await api.call('addMembers', { chatId: c.id, uids });
-      toast(uids.length > 1 ? 'Amis ajoutés au groupe !' : 'Ami ajouté au groupe !');
+      toast(uids.length > 1 ? 'Invitations envoyées !' : 'Invitation envoyée !');
       openGroupInfo(c.id); // on remet la liste à jour
     } catch (err) {
       console.error(err);
       add.disabled = false;
-      setMsg(msg, 'Impossible d’ajouter ces amis.');
+      setMsg(msg, err?.code === 'too-many' ? 'Cet ami a déjà été invité plusieurs fois aujourd’hui.' : 'Impossible d’inviter ces amis.');
     }
   };
 
   const body = [
     mk('h3', '', 'Nom du groupe'), nameRow,
     mk('h3', '', `Membres (${c.members.length})`), members,
-    mk('h3', '', 'Ajouter des amis'),
+    mk('h3', '', 'Inviter des amis'),
   ];
   if (picker.count) body.push(picker.el, add);
-  else body.push(mk('p', 'settings-note', friendChats().length ? 'Tous tes amis sont déjà dans le groupe.' : 'Ajoute d’abord des amis.'));
+  else body.push(mk('p', 'settings-note', friendChats().length ? 'Tous tes amis sont déjà dans le groupe ou invités.' : 'Ajoute d’abord des amis.'));
   body.push(msg);
 
   const leave = mk('button', 'btn danger small', 'Quitter le groupe'); leave.type = 'button';
@@ -3174,9 +3312,7 @@ function noticeChat(c) {
   if (!chatsLoaded || notifPref() === 'off') return;
 
   if (!known && isGroup(c)) {
-    if (c.createdBy === me.uid) return;
-    playDing();
-    showNotif('Nouveau groupe', `Tu as été ajouté au groupe « ${chatTitle(c)} »`, c.id);
+    return; // je viens de créer le groupe ou d'accepter l'invitation : je le sais déjà
   } else if (!known && !c.accepted && c.requestedBy !== me.uid) {
     playDing();
     showNotif('Nouvelle demande d’ami', `${otherName(c)} veut être ton ami`, null);
@@ -3398,6 +3534,7 @@ function rulesBody() {
   return [
     list,
     mk('p', 'settings-note', 'Un message te dérange ? Appuie dessus (ou clic droit) → « Signaler ». L’admin de Papote le verra, avec les messages écrits juste avant et après, et pourra le supprimer. Tu peux aussi bloquer la personne. L’admin ne lit pas les conversations : il ne voit que ce qu’on lui signale.'),
+    mk('p', 'settings-note', 'Si un message a l’air dangereux, ton appareil te montre une alerte avec des numéros d’aide. Toi seul la vois : rien n’est envoyé à l’admin tant que tu ne signales pas.'),
     mk('p', 'settings-note', '⚠️ Un message avec un gros mot, une insulte, du harcèlement, quelque chose de sexuel ou de dangereux (drogue, arme…) est envoyé tout seul à l’admin, avec les messages écrits juste avant.'),
     mk('p', 'settings-note', 'Harcèlement : parles-en à un adulte, ou appelle le 3018 (gratuit, anonyme, 7 jours sur 7).'),
   ];
@@ -3485,13 +3622,14 @@ $('deleteMeBtn').addEventListener('click', () => { settings.close(); openDeleteM
 
 // ---------- Signaler un message ----------
 const REPORT_REASONS = [
+  ['enfant', 'Danger pour un enfant (photos, secret, rencontre avec un inconnu)'],
   ['harcelement', 'Harcèlement, insultes ou moqueries'],
   ['intime', 'Photo intime ou gênante de quelqu’un'],
   ['menace', 'Menace ou violence'],
   ['haine', 'Racisme ou haine'],
   ['autre', 'Autre chose qui ne respecte pas les règles'],
 ];
-function reportMessage(msgId) {
+function reportMessage(msgId, preset = '') {
   const chatId = openChatId;
   const m = currentMsgs.find((x) => x.id === msgId);
   if (!m) return;
@@ -3500,7 +3638,7 @@ function reportMessage(msgId) {
   for (const [value, label] of REPORT_REASONS) {
     const row = mk('label', 'pick-row');
     const radio = document.createElement('input');
-    radio.type = 'radio'; radio.name = 'reportReason'; radio.value = value;
+    radio.type = 'radio'; radio.name = 'reportReason'; radio.value = value; radio.checked = value === preset;
     row.append(mk('span', 'pick-name', label), radio);
     list.append(row);
   }
@@ -3528,6 +3666,7 @@ function reportMessage(msgId) {
     send.disabled = true;
     try {
       const r = await api.call('report', { chatId, msgId, reason, note: note.value });
+      hideHint(msgId); // l'alerte dit « rien n'a été envoyé » : ce n'est plus vrai
       groupDialog.close();
       toast(r?.admins === false ? 'Signalé. (Personne n’est encore admin de Papote.)' : 'Merci, c’est signalé à l’admin ✓');
       if (blockBox.checked) {

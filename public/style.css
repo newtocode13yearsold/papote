@@ -748,6 +748,17 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 /* Une ligne d'information au milieu des messages */
 .notice-line { align-self: center; text-align: center; font-size: 12px; color: var(--muted); background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 5px 12px; margin: 6px 0; max-width: 90%; }
 
+/* Avertissement (demande d'ami ou groupe avec des inconnus) */
+.group-body .warn-note { color: var(--text); padding: 8px 12px; border-radius: 12px; border: 1px solid var(--danger); }
+
+/* Alerte privée sous un message dangereux (repéré sur l'appareil) */
+.danger-hint { align-self: flex-start; max-width: min(90%, 460px); margin: 4px 0 8px; padding: 10px 12px; border-radius: 14px; font-size: 13px; line-height: 1.4; color: var(--text); background: var(--panel); border: 1px solid var(--danger); }
+.danger-hint.me { align-self: flex-end; border-color: var(--accent); }
+.danger-hint p { margin: 4px 0 8px; }
+.danger-hint .inline-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.danger-hint a.btn { text-decoration: none; }
+.danger-hint small { display: block; margin-top: 8px; color: var(--muted); }
+
 /* Menu ⋮ (dans la fenêtre "Options") */
 .menu-row { display: flex; align-items: center; gap: 12px; width: 100%; border: 0; background: none; color: var(--text); font: inherit; font-weight: 600; text-align: left; padding: 11px 10px; border-radius: 12px; }
 .menu-row:hover { background: var(--panel-2); }

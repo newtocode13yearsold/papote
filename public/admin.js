@@ -12,16 +12,17 @@ function mk(tag, cls = '', text = '') {
 }
 
 const REASONS = {
+  enfant: '🚨 Danger pour un enfant',
   harcelement: 'Harcèlement, insultes ou moqueries',
   intime: 'Photo intime ou gênante de quelqu’un',
   menace: 'Menace ou violence',
   haine: 'Racisme ou haine',
   autre: 'Autre chose qui ne respecte pas les règles',
-  auto: '🤖 Gros mot ou insulte repéré automatiquement',
-  'auto-harcelement': '🚨 Harcèlement (moqueries, rejet, menaces, chantage, insultes à répétition) repéré automatiquement',
-  'auto-enfant': '🚨 Danger pour un enfant (photos, secret, rencontre…) repéré automatiquement',
-  'auto-detresse': '🚨 Quelqu’un va très mal (envie de mourir…) repéré automatiquement',
-  'auto-crime': '🚨 Crime ou menace grave (drogue, arme, vol…) repéré automatiquement',
+  auto: '🤖 Gros mot ou insulte · ancienne alerte du robot',
+  'auto-harcelement': '🚨 Harcèlement (moqueries, rejet, menaces, chantage, insultes à répétition) · ancienne alerte du robot',
+  'auto-enfant': '🚨 Danger pour un enfant (photos, secret, rencontre…) · ancienne alerte du robot',
+  'auto-detresse': '🚨 Quelqu’un va très mal (envie de mourir…) · ancienne alerte du robot',
+  'auto-crime': '🚨 Crime ou menace grave (drogue, arme, vol…) · ancienne alerte du robot',
 };
 // Que faire quand c'est grave
 const URGENT_HELP = {
@@ -30,6 +31,7 @@ const URGENT_HELP = {
   'auto-crime': '🚨 Si c’est sérieux, parles-en à un adulte de confiance. Danger immédiat : police 17 ou 112.',
   'auto-harcelement': '🚨 Harcèlement : regarde toute la conversation. Tu peux supprimer les messages et bannir le compte. Parles-en à la personne harcelée et à un adulte de confiance. Numéro contre le harcèlement : 3018 (gratuit, anonyme, 7 jours sur 7).',
 };
+URGENT_HELP.enfant = URGENT_HELP['auto-enfant'];
 const ERRORS = {
   refused: 'Impossible : on ne peut pas faire ça à soi-même ni à un admin.',
   'not-found': 'Ça n’existe plus (compte, message ou membre du groupe).',
@@ -403,6 +405,7 @@ function renderReports() {
     const line = mk('div', 'adm-who-line');
     line.append(mk('strong', '', it.author));
     if (it.banned) line.append(mk('span', 'tag bad', 'Banni'));
+    if (it.limited) line.append(mk('span', 'tag warn', 'Demandes d’ami bloquées'));
     if (it.deletedAccount) line.append(mk('span', 'tag', 'Compte supprimé'));
     name.append(line, mk('small', 'adm-muted', `Signalé ${ago(it.at)} par ${it.by.join(', ')}`));
     who.append(avatar(it.author), name);

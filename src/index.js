@@ -13,6 +13,9 @@ const KEY_RE = /^[0-9a-f]{64}$/;          // le mot de passe, déjà "haché" pa
 const ID_RE = /^[A-Za-z0-9]{16,40}$/;     // ids des messages, photos, sessions
 const CHAT_RE = /^([A-Za-z0-9]{20}_[A-Za-z0-9]{20}|g_[A-Za-z0-9]{20})$/;
 const GROUP_MAX = 20;
+// Un compte signalé par ce nombre de personnes différentes ne peut plus envoyer de demandes d'ami,
+// jusqu'à ce que l'admin ait traité les signalements (ou 30 jours)
+const LIMIT_REPORTERS = 2;
 const GCALL_MAX = 8; // appels de groupe : chacun envoie son image à chacun, au-delà ça rame
 const MAX_UPLOAD = 15 * 1024 * 1024;     // 15 Mo par fichier
 const CHUNK = 1024 * 1024;               // les fichiers sont rangés en morceaux de 1 Mo
@@ -97,99 +100,12 @@ class Refuse extends Error {
 }
 function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
 // Pourquoi on signale un message
-const REPORT_REASONS = ['harcelement', 'intime', 'menace', 'haine', 'autre'];
-
-// ---------- Messages dangereux : repérés tout seuls, envoyés à l'admin ----------
-// Écrits sans accents. Ça marche aussi pour « PUUUTE », « c0nnard », « p.u.t.e », « fuckkk »,
-// « encules » (pluriel)... Pour ajouter un mot : l'ajouter dans la bonne liste.
-// Du plus grave au moins grave : si un message touche plusieurs listes, c'est la plus grave qui compte.
-const DANGER = {
-  // Un adulte qui drague un enfant, demande des photos, veut le voir en secret (pédocriminalité)
-  'auto-enfant': [
-    'pedo', 'pedophile', 'pedophilie', 'pedoporno', 'pedopornographie', 'nude', 'nudes', 'nudz', 'send nudes',
-    'photo nue', 'photo nu', 'photos de toi nue', 'photo de toi nu', 'photo de toi nue', 'photo sans habits',
-    'photo sans vetements', 'photo en sous vetements', 'photo en culotte', 'photo en slip', 'photo intime',
-    'photo de ton corps', 'montre ton corps', 'montre moi ton corps', 'montre tes seins', 'montre ta poitrine',
-    'deshabille toi', 'enleve tes habits', 'enleve ton haut', 'a poil', 'tout nu', 'toute nue', 'porno', 'porn',
-    'sexe', 'sexuel', 'sexuelle', 'masturbe', 'masturber', 'branler', 'sextape',
-    'c\'est notre secret', 'notre petit secret', 'dis rien a tes parents', 'dis pas a tes parents',
-    'le dis pas a tes parents', 'dis rien a personne', 'dis le a personne', 'efface nos messages',
-    'supprime nos messages', 'efface la conversation', 'seul chez toi', 'seule chez toi',
-    'tes parents sont pas la', 'on se voit en vrai',
-    'je t\'attends a la sortie', 'monte dans ma voiture', 'je te donne de l\'argent', 'je te paye',
-    'je t\'achete', 'tu veux gagner de l\'argent', 'quelle taille tu fais en', 't\'es vierge',
-  ],
-  // Quelqu'un qui va mal (envie de mourir, de se faire du mal)
-  'auto-detresse': [
-    'je veux mourir', 'j\'ai envie de mourir', 'je vais me suicider', 'me suicider', 'je vais me tuer',
-    'envie de me tuer', 'me scarifier', 'je me scarifie', 'scarification', 'je me fais du mal',
-    'je veux disparaitre', 'en finir avec la vie', 'je supporte plus la vie',
-  ],
-  // Crime : drogue, armes, vol, racket, arnaque, menaces graves
-  'auto-crime': [
-    'drogue', 'cannabis', 'beuh', 'weed', 'shit', 'cocaine', 'coke', 'ecstasy', 'mdma', 'lsd',
-    'dealer', 'dealeur', 'vendre de la drogue', 'pochon', 'flingue', 'kalash', 'kalachnikov',
-    'arme a feu', 'je vais ramener une arme', 'je vais ramener un couteau', 'poignarder', 'attentat',
-    'faire exploser', 'racket', 'racketter', 'cambrioler', 'cambriolage', 'on va voler', 'je vais voler',
-    'ton mot de passe', 'donne ton mot de passe', 'code de ta carte', 'numero de carte', 'code secret de ta carte',
-    'je vais te tuer', 'je vais te buter', 'je vais te poignarder', 'je sais ou tu habites', 'on va te retrouver',
-  ],
-  // Harcèlement : moqueries, rejet, menaces, chantage, pousser quelqu'un à se faire du mal
-  'auto-harcelement': [
-    // Pousser à se faire du mal
-    'suicide toi', 'tue toi', 'va te pendre', 'pends toi', 'jette toi', 'defenestre toi', 'va mourir', 'va crever',
-    'tu merites de mourir', 'tu devrais mourir', 'tu devrais te tuer', 'personne te regrettera', 'kys', 'kill yourself',
-    // Rejet, humiliation
-    'personne t\'aime', 'personne veut de toi', 'personne veut etre ton ami', 'personne veut etre ta copine',
-    't\'as pas d\'amis', 't\'as aucun ami', 'tout le monde te deteste', 'tout le monde se moque de toi',
-    'tout le monde rigole de toi', 'on veut plus de toi', 'on veut pas de toi', 'degage du groupe', 'casse toi du groupe',
-    'tu sers a rien', 't\'es inutile', 'tu fais pitie', 'tu pues', 't\'es moche', 't\'es trop moche',
-    't\'es gros', 't\'es grosse', 't\'es nul', 't\'es nulle', 'gros lard', 'grosse baleine', 'boloss', 'cassos',
-    'sale noir', 'sale noire', 'sale arabe', 'sale juif', 'sale juive', 'sale chinois', 'sale blanc', 'sale gay',
-    'sale pd', 'sale gouine', 'sale handicape', 'sale pauvre',
-    // Menaces
-    'je vais te frapper', 'je vais te defoncer', 'je vais te niquer', 'je vais te casser la gueule',
-    'on va te frapper', 'on va te defoncer', 'tu vas le regretter', 'tu vas voir demain', 'tu vas voir a la recre',
-    'tu vas voir a la sortie', 'je t\'attends a la recre', 'fais gaffe a toi', 'tu vas prendre cher',
-    // Chantage, photos montrées à tout le monde
-    'je vais montrer ta photo', 'je vais publier ta photo', 'je vais envoyer ta photo', 'je vais envoyer tes photos',
-    'je vais diffuser', 'je vais tout balancer', 'je vais le dire a tout le monde', 'sinon je publie',
-    'sinon je montre', 'sinon j\'envoie', 'sinon je dis tout', 'si tu le dis a quelqu\'un',
-  ],
-  // Gros mots, insultes, racisme
-  auto: [
-    // Insultes (français)
-    'fils de pute', 'pute', 'putain', 'ptn', 'salope', 'salopard', 'salaud', 'connard', 'connasse', 'conne', 'con',
-    'encule', 'enculer', 'nique', 'niquer', 'ntm', 'ta gueule', 'ferme ta gueule', 'ftg', 'batard', 'merde', 'bite',
-    'couille', 'pd', 'pede', 'tapette', 'tafiole', 'gouine', 'enfoire', 'abruti', 'debile', 'cretin', 'attarde',
-    'gogol', 'mongol', 'gros porc', 'grosse vache', 'grosse truie', 'sac a merde', 'trou du cul', 'trouduc',
-    'branleur', 'petasse', 'pouffiasse', 'catin', 'garce',
-    // Racisme
-    'negro', 'negre', 'bougnoule', 'bicot', 'youpin', 'chinetoque',
-    // Insultes (anglais)
-    'fuck', 'fucking', 'fucker', 'motherfucker', 'fck', 'bitch', 'asshole', 'dick', 'cunt', 'whore',
-    'slut', 'bastard', 'nigger', 'nigga', 'retard', 'faggot', 'fag', 'stfu', 'va te faire',
-  ],
-};
-// Les alertes graves : en haut de la liste de l'admin, et une notification sur son téléphone
-const URGENT = ['auto-enfant', 'auto-detresse', 'auto-crime', 'auto-harcelement'];
-// Harcèlement aussi : la même personne qui envoie des insultes encore et encore dans une conversation
-const REPEAT_MAX = 3;           // à partir de 3 messages repérés...
-const REPEAT_WINDOW = DAY;      // ... en 24 heures
-const BAD_RE = Object.entries(DANGER).flatMap(([cat, words]) => words.map((w) => {
-  const body = w.replace(/(.)\1+/g, '$1').split('').map((ch) => (/[a-z]/.test(ch) ? `${ch}+[._*-]*` : '[^a-z]*')).join('');
-  return { w, cat, re: new RegExp(`(?<![a-z])${body}s*(?![a-z])`) };
-}));
-const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' };
-// Ce qui est trouvé dans un texte : { cat (la liste la plus grave), words } ou null si tout va bien
-function badWords(text) {
-  if (!text) return null;
-  const t = String(text).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
-    .replace(/[’`´]/g, '\'').replace(/[013457@$]/g, (ch) => LEET[ch]);
-  const hits = BAD_RE.filter((b) => b.re.test(t));
-  if (!hits.length) return null;
-  return { cat: hits[0].cat, words: [...new Set(hits.map((b) => b.w))] };
-}
+const REPORT_REASONS = ['enfant', 'harcelement', 'intime', 'menace', 'haine', 'autre'];
+// Les signalements graves : en haut de la liste de l'admin (les « auto-… » sont d'anciennes alertes du robot)
+const URGENT_REASONS = ['enfant', 'menace', 'auto-enfant', 'auto-detresse', 'auto-crime', 'auto-harcelement'];
+// IMPORTANT : le serveur n'analyse JAMAIS le texte des messages privés et n'en envoie jamais à l'admin
+// tout seul (secret des correspondances). Les messages dangereux sont repérés sur l'appareil de la
+// personne qui les reçoit (public/safety.js), et c'est elle qui choisit de signaler ou non.
 
 // ---------- Notifications "Web Push" (même quand Papote est fermé) ----------
 // Le message est chiffré pour le téléphone/ordi qui le reçoit (RFC 8291), puis envoyé au
@@ -370,6 +286,11 @@ export class Papote extends DurableObject {
     // Signalements : le pseudo de l'auteur (s'il supprime son compte) et les messages autour
     this.addColumn('reports', 'author_name', 'TEXT');
     this.addColumn('reports', 'context', 'TEXT');
+    // Invitations dans un groupe : on n'entre qu'après avoir accepté
+    s.exec(`CREATE TABLE IF NOT EXISTS invites (
+      chat_id TEXT NOT NULL, uid TEXT NOT NULL, by_uid TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (chat_id, uid)
+    )`);
+    s.exec(`CREATE INDEX IF NOT EXISTS invites_uid ON invites(uid)`);
     // Comptes bannis par l'admin (ne peuvent plus se connecter)
     this.addColumn('users', 'banned_at', 'INTEGER');
     // Preuves : photos/fichiers des messages signalés, gardés 1 an même si le message est effacé
@@ -563,51 +484,6 @@ export class Papote extends DurableObject {
   keepEvidence(r) {
     if (r.blob_id) this.sql.exec('INSERT OR IGNORE INTO evidence (blob_id, chat_id, msg_id, at) VALUES (?, ?, ?, ?)', r.blob_id, r.chat_id, r.id, Date.now());
   }
-  // Un message avec des gros mots ou du harcèlement : il part tout seul dans les signalements
-  // de l'admin, avec les messages autour.
-  autoReport(chatId, msgId, text) {
-    try {
-      const found = badWords(text);
-      if (!found) return;
-      const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), msgId, chatId);
-      if (!r || r.deleted) return;
-      // La photo ou le fichier est gardé comme preuve, caché : personne ne peut le voir
-      this.keepEvidence(r);
-      const label = this.labelOf(r);
-      const snap = label ? `[${label}] ${r.text || ''}` : r.text || text;
-      const author = this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?';
-      let cat = found.cat;
-      let note = `Mots repérés : ${found.words.join(', ')}`;
-      // Insultes à répétition dans la même conversation = harcèlement
-      const before = this.one(
-        `SELECT COUNT(*) AS n FROM reports WHERE reporter = 'auto' AND chat_id = ? AND author = ? AND msg_id != ? AND at > ?
-         AND reason IN ('auto', 'auto-harcelement')`,
-        chatId, r.from_uid, r.id, Date.now() - REPEAT_WINDOW,
-      )?.n || 0;
-      const repeated = before + 1 >= REPEAT_MAX && (cat === 'auto' || cat === 'auto-harcelement');
-      if (repeated) {
-        cat = 'auto-harcelement';
-        note = `${before + 1}ᵉ message insultant de ${author} dans cette conversation en 24 h. ${note}`;
-      }
-      this.sql.exec(
-        `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
-         VALUES (?, 'auto', ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-        r.id, chatId, r.from_uid, cat, note.slice(0, 300), String(snap).trim().slice(0, 1000), Date.now(),
-        author, JSON.stringify(this.reportContext(chatId, r.seq, 'auto')),
-      );
-      this.sendReportCount();
-      // Grave (enfant en danger, détresse, crime, harcèlement) : notification sur le téléphone de l'admin.
-      // Insultes à répétition : une seule notification (au 3ᵉ message), pas à chaque fois.
-      const notifyNow = URGENT.includes(cat) && (!repeated || found.cat !== 'auto' || before + 1 === REPEAT_MAX);
-      if (notifyNow) {
-        const what = { 'auto-enfant': 'Danger pour un enfant', 'auto-detresse': 'Quelqu’un va très mal', 'auto-crime': 'Crime ou menace grave', 'auto-harcelement': 'Harcèlement' }[cat];
-        this.notify(this.adminUids(), { title: `🚨 ${what}`, body: `Message de ${author} repéré. Ouvre le tableau de bord admin.`, tag: 'reports' });
-      }
-    } catch (err) {
-      console.error('autoReport', err); // jamais bloquer l'envoi du message
-    }
-  }
-
   // Supprimer un compte pour toujours (par l'admin) : le compte, ses conversations seul à seul,
   // ses messages dans les groupes, sa photo, ses stickers. Les signalements et les preuves restent.
   async deleteAccount(u) {
@@ -623,6 +499,7 @@ export class Papote extends DurableObject {
       this.refreshLast(c.id);
       this.pushChat(c.id);
     }
+    this.dropInvites('uid = ? OR by_uid = ?', uid, uid);
     const walls = Object.keys(this.wallsOf(uid));
     const stickers = this.all('SELECT id FROM stickers WHERE uid = ?', uid).map((r) => r.id);
     for (const t of ['sessions', 'push_subs', 'scheduled', 'stars', 'hidden', 'stickers', 'reactions', 'votes', 'views', 'resets']) {
@@ -1407,6 +1284,39 @@ export class Papote extends DurableObject {
   chatRow(id) { return typeof id === 'string' ? this.one('SELECT * FROM chats WHERE id = ?', id) : null; }
   isMember(chatId, uid) { return !!this.one('SELECT 1 AS x FROM members WHERE chat_id = ? AND uid = ?', chatId, uid); }
   memberUids(chatId) { return this.all('SELECT uid FROM members WHERE chat_id = ?', chatId).map((r) => r.uid); }
+  // ---------- Invitations dans les groupes ----------
+  invitesFor(uid) {
+    return this.all(
+      `SELECT i.chat_id, c.title, u.username AS by_name FROM invites i
+       JOIN chats c ON c.id = i.chat_id JOIN users u ON u.uid = i.by_uid AND u.banned_at IS NULL
+       WHERE i.uid = ? ORDER BY i.at`, uid,
+    ).map((r) => ({ chatId: r.chat_id, title: r.title || 'Groupe', by: r.by_name, members: this.chatMembers(r.chat_id).map((m) => m.username) }));
+  }
+  sendInvites(uid) { this.sendTo([uid], { t: 'invites', list: this.invitesFor(uid) }); }
+  invite(uid, chat, uids) {
+    for (const m of uids) must(this.hit(`invite:${chat.id}:${m}`, 3, DAY), 'too-many');
+    for (const m of uids) {
+      this.sql.exec('INSERT OR IGNORE INTO invites (chat_id, uid, by_uid, at) VALUES (?, ?, ?, ?)', chat.id, m, uid, Date.now());
+    }
+    const by = this.one('SELECT username FROM users WHERE uid = ?', uid)?.username || '?';
+    for (const m of uids) this.sendInvites(m);
+    this.notify(uids, { title: 'Invitation dans un groupe', body: `${by} t’invite dans « ${chat.title || 'Groupe'} »`, tag: 'requests' });
+  }
+  // Enlever des invitations, et prévenir les invités et les membres des groupes
+  dropInvites(where, ...args) {
+    const rows = this.all(`SELECT chat_id, uid FROM invites WHERE ${where}`, ...args);
+    if (!rows.length) return;
+    this.sql.exec(`DELETE FROM invites WHERE ${where}`, ...args);
+    for (const u of new Set(rows.map((r) => r.uid))) this.sendInvites(u);
+    for (const id of new Set(rows.map((r) => r.chat_id))) this.pushChat(id);
+  }
+  // Signalé par plusieurs personnes différentes, et l'admin n'a pas encore regardé
+  isLimited(uid) {
+    return (this.one(
+      `SELECT COUNT(DISTINCT reporter) AS n FROM reports WHERE author = ? AND reporter != 'auto' AND done = 0 AND at > ?`,
+      uid, Date.now() - 30 * DAY,
+    )?.n || 0) >= LIMIT_REPORTERS;
+  }
   areFriends(a, b) {
     const id = [a, b].sort().join('_');
     return !!this.one('SELECT 1 AS x FROM chats WHERE id = ? AND accepted = 1', id);
@@ -1437,7 +1347,11 @@ export class Papote extends DurableObject {
       }
       c.unread = unread;
     }
-    if (row.is_group) Object.assign(c, { group: true, title: row.title, createdBy: row.created_by });
+    if (row.is_group) {
+      Object.assign(c, { group: true, title: row.title, createdBy: row.created_by });
+      const invited = this.all('SELECT i.uid, u.username FROM invites i JOIN users u ON u.uid = i.uid WHERE i.chat_id = ? ORDER BY i.at', row.id);
+      if (invited.length) c.invited = invited;
+    }
     else {
       c.requestedBy = row.requested_by;
       const [a, b] = c.members;
@@ -1501,6 +1415,7 @@ export class Papote extends DurableObject {
       nicks: this.nicksOf(uid),
       scheduled: this.scheduledOf(uid),
       chats: this.chatsFor(uid),
+      invites: this.invitesFor(uid),
       people: this.knownPeople(uid), // seulement ceux que je connais déjà
       status,
       pushKey: this.vapid?.pub || null,
@@ -1554,6 +1469,7 @@ export class Papote extends DurableObject {
     this.sql.exec('DELETE FROM messages WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM members WHERE chat_id = ?', chatId);
     this.sql.exec('DELETE FROM chats WHERE id = ?', chatId);
+    this.dropInvites('chat_id = ?', chatId);
     const ids = [
       ...this.all('SELECT id FROM blobs WHERE chat_id = ?', chatId).map((r) => r.id),
       ...this.all('SELECT blob_id AS id FROM once_purge WHERE chat_id = ?', chatId).map((r) => r.id),
@@ -1771,7 +1687,6 @@ const OPS = {
     must(r.blob_id || r.gif || text.trim().length > 0, 'empty');
     if (text !== r.text) {
       this.sql.exec('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?', text, Date.now(), r.id);
-      this.autoReport(chatId, r.id, text);
       // Les réponses à ce message montrent le nouveau texte
       const b = r.blob_id ? this.one('SELECT kind, type, name FROM blobs WHERE id = ?', r.blob_id) : null;
       const label = b ? fileLabel(b.kind, b.type, b.name) : r.gif ? 'GIF' : '';
@@ -1822,6 +1737,11 @@ const OPS = {
       JSON.stringify(this.reportContext(chatId, r.seq, uid)),
     );
     this.sendReportCount();
+    // L'admin est prévenu sur son téléphone (sans le texte du message ni les pseudos)
+    this.notify(this.adminUids().filter((a) => a !== uid), {
+      title: URGENT_REASONS.includes(reason) ? '🚨 Signalement grave' : '🚩 Nouveau signalement',
+      body: 'Ouvre le tableau de bord admin.', tag: 'reports',
+    });
     return { admins: this.adminNames().length > 0 };
   },
 
@@ -1849,19 +1769,21 @@ const OPS = {
       if (!it) {
         it = {
           msgId: r.msg_id, author: r.author_label || '?', authorUid: r.author_exists ? r.author : null,
-          deletedAccount: !r.author_exists, banned: !!r.author_banned, kept: r.kept > 0, context: [],
+          deletedAccount: !r.author_exists, banned: !!r.author_banned, limited: !!r.author_exists && this.isLimited(r.author), kept: r.kept > 0, context: [],
           text: r.snapshot, gone: r.gone !== 0, at: r.at, reasons: [], notes: [], by: [],
         };
         byMsg.set(r.msg_id, it);
         // Pour relire la conversation maintenant (et voir les 10 messages écrits APRÈS)
-        it.live = r.seq != null ? { chatId: r.chat_id, seq: r.seq, reporter: r.reporter } : null;
+        it.live = null;
       }
+      // Seulement si une vraie personne de la conversation l'a signalé (jamais pour une ancienne alerte du robot)
+      if (!it.live && r.seq != null && r.reporter !== 'auto') it.live = { chatId: r.chat_id, seq: r.seq, reporter: r.reporter };
       it.at = Math.max(it.at, r.at);
       if (!it.reasons.includes(r.reason)) it.reasons.push(r.reason);
       // Le contexte le plus long (si plusieurs personnes ont signalé le même message)
       try { const ctx = JSON.parse(r.context || '[]'); if (ctx.length > it.context.length) it.context = ctx; } catch {}
       if (r.note) it.notes.push(r.note);
-      it.by.push(r.reporter === 'auto' ? 'la détection automatique' : r.reporter_name || '?');
+      it.by.push(r.reporter === 'auto' ? 'l’ancienne détection automatique' : r.reporter_name || '?');
     }
     // La conversation autour : 10 messages avant et 10 après, relue maintenant.
     // On garde aussi ceux qui étaient là au moment du signalement (même s'ils ont été effacés depuis).
@@ -1877,7 +1799,7 @@ const OPS = {
       delete it.live;
     }
     // Les alertes graves d'abord, puis les plus récents en haut
-    const urgent = (it) => (it.reasons.some((x) => URGENT.includes(x)) ? 1 : 0);
+    const urgent = (it) => (it.reasons.some((x) => URGENT_REASONS.includes(x)) ? 1 : 0);
     return [...byMsg.values()].sort((a, b) => urgent(b) - urgent(a) || b.at - a.at);
   },
 
@@ -1899,7 +1821,7 @@ const OPS = {
   // Il disparaît pour tout le monde, mais reste caché comme preuve pendant 1 an.
   adminDropMedia(uid, { msgId, mediaId }) {
     must(this.isAdmin(uid));
-    const rep = this.one('SELECT r.chat_id, r.reporter, m.seq FROM reports r JOIN messages m ON m.id = r.msg_id WHERE r.msg_id = ? AND r.done = 0', String(msgId));
+    const rep = this.one('SELECT r.chat_id, r.reporter, m.seq FROM reports r JOIN messages m ON m.id = r.msg_id WHERE r.msg_id = ? AND r.done = 0 AND r.reporter != \'auto\'', String(msgId));
     must(rep, 'not-found');
     must(this.reportContext(rep.chat_id, rep.seq, rep.reporter).some((c) => c.id === mediaId && c.media), 'not-found');
     const r = this.one('SELECT * FROM messages WHERE id = ?', mediaId);
@@ -1946,7 +1868,7 @@ const OPS = {
     const admins = this.adminEmails();
     const users = this.all(
       `SELECT u.uid, u.username, u.email, u.created_at, u.last_seen, u.banned_at,
-       (SELECT COUNT(DISTINCT r.msg_id) FROM reports r WHERE r.author = u.uid) AS reported,
+       (SELECT COUNT(DISTINCT r.msg_id) FROM reports r WHERE r.author = u.uid AND r.reporter != 'auto') AS reported,
        (SELECT COUNT(*) FROM members m WHERE m.uid = u.uid) AS chats
        FROM users u ORDER BY u.username_lower`,
     ).map((u) => ({
@@ -2001,6 +1923,7 @@ const OPS = {
     this.sendTo([other], { t: 'chatGone', id: chatId, kicked: c.title || 'Groupe' });
     if (this.memberUids(chatId).length <= 1) { this.deleteChat(chatId); return; }
     this.sql.exec('DELETE FROM members WHERE chat_id = ? AND uid = ?', chatId, other);
+    this.dropInvites('chat_id = ? AND by_uid = ?', chatId, other);
     this.pushChat(chatId);
     if (inCall.length) this.sendGcall(chatId, { left: other });
   },
@@ -2082,17 +2005,15 @@ const OPS = {
 
   // Chercher quelqu'un par son pseudo (au moins 2 lettres, 10 résultats au plus) :
   // la liste de tous les inscrits n'est jamais montrée
+  // Trouver quelqu'un : seulement avec son pseudo EXACT (un inconnu ne peut pas fouiller dans les inscrits)
   findPeople(uid, { q }) {
     q = typeof q === 'string' ? q.trim().replace(/^@/, '').toLowerCase() : '';
-    must(/^[a-z0-9_.]{2,20}$/.test(q), 'invalid');
+    must(/^[a-z0-9_.]{3,20}$/.test(q), 'invalid');
     must(this.hit(`find:${uid}`, 300, HOUR), 'too-many');
-    const like = q.replace(/[\\%_]/g, (ch) => '\\' + ch);
     return this.all(
       `SELECT uid, username, avatar, status FROM users
-       WHERE username_lower LIKE ? ESCAPE '\\' AND uid != ? AND banned_at IS NULL
-         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.uid = users.uid AND b.other = ?)
-       ORDER BY (username_lower = ?) DESC, (username_lower LIKE ? ESCAPE '\\') DESC, username_lower
-       LIMIT 10`, `%${like}%`, uid, uid, q, `${like}%`,
+       WHERE username_lower = ? AND uid != ? AND banned_at IS NULL
+         AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.uid = users.uid AND b.other = ?)`, q, uid, uid,
     );
   },
 
@@ -2113,6 +2034,7 @@ const OPS = {
       // L'autre m'avait déjà demandé : on devient amis
       return OPS.accept.call(this, uid, { chatId: id });
     }
+    must(!this.isLimited(uid), 'limited');
     must(this.hit(`request:${uid}`, 100, DAY), 'too-many');
     const now = Date.now();
     this.sql.exec(
@@ -2139,6 +2061,19 @@ const OPS = {
     return { chatId, accepted: true };
   },
 
+  // Les amis en commun avec quelqu'un qui me demande en ami (celui qui demande, lui, ne les voit pas)
+  mutual(uid, { chatId }) {
+    const c = this.chatRow(chatId);
+    must(c && !c.is_group && !c.accepted && c.requested_by !== uid && this.isMember(chatId, uid));
+    const friends = (u) => this.all(
+      `SELECT m2.uid, x.username FROM members m1 JOIN chats c ON c.id = m1.chat_id AND c.is_group = 0 AND c.accepted = 1
+       JOIN members m2 ON m2.chat_id = c.id AND m2.uid != m1.uid JOIN users x ON x.uid = m2.uid AND x.banned_at IS NULL
+       WHERE m1.uid = ?`, u,
+    );
+    const theirs = new Set(friends(c.requested_by).map((f) => f.uid));
+    return { names: friends(uid).filter((f) => theirs.has(f.uid)).map((f) => f.username).sort() };
+  },
+
   // Refuser / annuler une demande, retirer un ami, supprimer un groupe
   remove(uid, { chatId }) {
     const c = this.chatRow(chatId);
@@ -2161,8 +2096,9 @@ const OPS = {
       'INSERT INTO chats (id, is_group, title, created_by, accepted, created_at, last_at) VALUES (?, 1, ?, ?, 1, ?, ?)',
       id, title, uid, now, now,
     );
-    for (const m of [uid, ...list]) this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?)', id, m);
-    this.introduce(id);
+    this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?)', id, uid);
+    // Les amis choisis reçoivent une invitation : ils entrent seulement s'ils acceptent
+    this.invite(uid, { id, title }, list);
     this.pushChat(id);
     return { chatId: id };
   },
@@ -2176,19 +2112,33 @@ const OPS = {
     this.pushChat(chatId);
   },
 
-  // Ajouter des amis à un groupe (seulement SES amis)
+  // Inviter des amis dans un groupe (seulement SES amis). Ils entrent quand ils acceptent.
   addMembers(uid, { chatId, uids }) {
     const c = this.chatRow(chatId);
     must(c && c.is_group && this.isMember(chatId, uid));
     must(Array.isArray(uids) && uids.every((m) => typeof m === 'string'), 'invalid');
-    const current = new Set(this.memberUids(chatId));
+    const current = new Set([...this.memberUids(chatId), ...this.all('SELECT uid FROM invites WHERE chat_id = ?', chatId).map((r) => r.uid)]);
     const add = [...new Set(uids)].filter((m) => !current.has(m));
     must(add.length > 0, 'invalid');
     must(current.size + add.length <= GROUP_MAX, 'too-many-members');
     must(add.every((m) => this.areFriends(uid, m)), 'not-friends');
-    for (const m of add) this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?)', chatId, m);
-    this.introduce(chatId);
+    this.invite(uid, c, add);
     this.pushChat(chatId);
+  },
+
+  // Répondre à une invitation dans un groupe
+  answerInvite(uid, { chatId, yes }) {
+    const i = this.one('SELECT by_uid FROM invites WHERE chat_id = ? AND uid = ?', String(chatId), uid);
+    must(i && this.chatRow(chatId), 'not-found');
+    if (yes === true) {
+      must(this.memberUids(chatId).length < GROUP_MAX, 'too-many-members');
+      this.sql.exec('INSERT OR IGNORE INTO members (chat_id, uid, read_at) VALUES (?, ?, ?)', chatId, uid, 0);
+    }
+    this.sql.exec('DELETE FROM invites WHERE chat_id = ? AND uid = ?', chatId, uid);
+    this.sendInvites(uid);
+    if (yes === true) this.introduce(chatId);
+    this.pushChat(chatId);
+    return { chatId };
   },
 
   // Quitter un groupe (le dernier qui part le supprime)
@@ -2197,6 +2147,7 @@ const OPS = {
     must(c && c.is_group && this.isMember(chatId, uid));
     if (this.memberUids(chatId).length <= 1) { this.deleteChat(chatId); return; }
     this.sql.exec('DELETE FROM members WHERE chat_id = ? AND uid = ?', chatId, uid);
+    this.dropInvites('chat_id = ? AND by_uid = ?', chatId, uid);
     this.sendTo([uid], { t: 'chatGone', id: chatId });
     this.pushChat(chatId);
   },
@@ -2311,7 +2262,6 @@ const OPS = {
     if (b) this.sql.exec('UPDATE blobs SET used = 1 WHERE id = ?', b.id);
     const row = this.one(this.msgSelect('m.id = ?'), mid);
     this.tallyAdd(now, this.tallyKind(row), c.is_group, !!reply);
-    this.autoReport(chatId, mid, pl ? [JSON.parse(pl).q, ...JSON.parse(pl).opts].join(' \n ') : text);
     const last = this.labelOf(row) || cut(text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, chatId);
     if (expires) this.scheduleExpiry();
@@ -2362,7 +2312,6 @@ const OPS = {
     );
     const row = this.one(this.msgSelect('m.id = ?'), mid);
     this.tallyAdd(now, this.tallyKind(row), c.is_group, false, true);
-    this.autoReport(to, mid, r.text);
     const last = this.labelOf(row) || cut(r.text, 80);
     this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, uid, to);
     if (expires) this.scheduleExpiry();
@@ -2434,6 +2383,7 @@ const OPS = {
       // Une demande d'ami en attente entre nous deux disparaît
       const c = this.chatRow(id);
       if (c && !c.accepted) this.deleteChat(id);
+      this.dropInvites('(uid = ? AND by_uid = ?) OR (uid = ? AND by_uid = ?)', uid, other, other, uid);
     } else {
       this.sql.exec('DELETE FROM blocks WHERE uid = ? AND other = ?', uid, other);
     }

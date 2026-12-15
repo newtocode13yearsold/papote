@@ -1,9 +1,9 @@
 // Service worker de Papote :
 // - permet d'installer Papote comme une application (et de l'ouvrir même sans réseau)
 // - affiche les notifications (obligatoire sur téléphone Android) et ouvre la bonne conversation au clic.
-const CACHE = 'papote-v18';
+const CACHE = 'papote-v20';
 const SHELL = [
-  './', 'style.css', 'app.js', 'api.js', 'theme-boot.js', 'manifest.webmanifest',
+  './', 'style.css', 'app.js', 'api.js', 'safety.js', 'theme-boot.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
 ];
 

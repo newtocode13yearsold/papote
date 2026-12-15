@@ -3,7 +3,7 @@
 Un petit site pour discuter avec ses amis :
 
 1. Crée ton compte avec ton **email**, un **pseudo** et un mot de passe.
-2. Ajoute tes amis avec leur pseudo, ou choisis-les dans la liste « Tout le monde » (ils doivent accepter ta demande).
+2. Ajoute tes amis avec leur pseudo exact (ils doivent accepter ta demande).
 3. Discute avec eux en direct, seul à seul ou en groupe (3 à 20 personnes).
 
 Dans une conversation : photos et fichiers, **messages vocaux** (bouton micro), emojis et **GIF**,
@@ -38,9 +38,15 @@ Et aussi :
   son email et son mot de passe (pour qu'un ami qui emprunte le téléphone ne puisse pas le faire).
   Même effacement que par l'admin : compte, conversations seul à seul, messages dans les groupes, photo, stickers.
   Les signalements et les preuves restent.
-- **Contexte des signalements** : avec le message signalé, l'admin voit les 10 messages d'avant et les 5
+- **Contexte des signalements** : avec le message signalé, l'admin voit les 10 messages d'avant et les 10
   d'après (texte seulement). L'admin ne peut jamais lire une conversation qu'on ne lui a pas signalée
   (le secret des correspondances l'interdit).
+- **Messages dangereux** : repérés sur l'appareil de la personne qui les reçoit (`public/safety.js`), jamais par
+  le serveur. Elle seule voit une alerte avec les numéros d'aide (119, 3018, 3114, 17) et les boutons
+  « Signaler » et « Bloquer ». Rien ne part chez l'admin sans un vrai signalement.
+- **Contre les inconnus** : on ne trouve quelqu'un qu'avec son pseudo exact ; avant d'accepter un ami, Papote
+  montre les amis en commun ; on entre dans un groupe seulement après avoir accepté l'invitation ; un compte
+  signalé par 2 personnes ne peut plus envoyer de demandes d'ami tant que l'admin n'a pas traité les signalements.
 - **Preuves** : la photo ou le fichier d'un message signalé est gardé 1 an, même si le message est effacé,
   pour la police si besoin (personne ne peut le voir dans Papote). Les photos « à voir une fois » restent
   encore 7 jours cachées après avoir été vues, pour pouvoir les signaler.
@@ -59,6 +65,7 @@ Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
     (un cookie garde la session 60 jours). Tout le reste passe par **une seule connexion en direct**
     (WebSocket `/api/ws`) : messages, amis, groupes, réactions, « vu », qui est en ligne.
     Si le réseau coupe, l'appli se reconnecte toute seule et les messages en attente partent dès que ça revient.
+  - `safety.js` : repère les messages dangereux, sur l'appareil seulement.
   - `sw.js` + `manifest.webmanifest` + `icons/` : notifications et **installer Papote comme une application**.
 - **src/index.js** : le serveur.
   - Le Worker vérifie le cookie, puis passe la main aux Durable Objects.
