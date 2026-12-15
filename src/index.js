@@ -536,10 +536,10 @@ export class Papote extends DurableObject {
   sendReportCount() {
     this.sendTo(this.adminUids(), { t: 'reports', count: this.pendingReports() });
   }
-  // Les messages autour d'un message signalé (10000 avant, 10000 après), en texte seulement :
+  // Les messages autour d'un message signalé (10 avant, 10 après), en texte seulement :
   // c'est la personne qui signale (membre de la conversation) qui choisit de les montrer à l'admin.
   // Pas les messages qu'elle a cachés "pour moi", ni les photos (juste « 📷 Photo »).
-  reportContext(chatId, seq, reporter, before = 10000, after = 10000) {
+  reportContext(chatId, seq, reporter, before = 10, after = 10) {
     const pick = (where, order, n) => this.all(
       `SELECT m.id, m.from_uid, m.text, m.at, m.blob_id, m.gif, m.sticker, m.poll, m.game, m.once, b.kind, u.username
        FROM messages m LEFT JOIN blobs b ON b.id = m.blob_id LEFT JOIN users u ON u.uid = m.from_uid
@@ -556,36 +556,23 @@ export class Papote extends DurableObject {
       else if (m.sticker) t = 'Sticker';
       else if (m.game) t = '🎲 Mini-jeu';
       else if (m.poll) t = `📊 Sondage${t ? ' · ' + t : ''}`;
-      return { id: m.id, who: m.username || '?', text: t.slice(0, 500), at: m.at };
+      return { id: m.id, who: m.username || '?', text: t.slice(0, 500), at: m.at, media: !!m.blob_id };
     });
   }
-  // Pour garder le contexte dans un signalement : la base refuse plus de 2 Mo d'un coup.
-  // Si c'est trop gros, on enlève les messages les plus loin du message signalé.
-  // (L'admin voit quand même tout : la conversation est relue quand il ouvre le tableau de bord.)
-  contextJson(ctx, msgId, max = 1500000) {
-    let json = JSON.stringify(ctx);
-    if (json.length <= max) return json;
-    const at = Math.max(0, ctx.findIndex((c) => c.id === msgId));
-    const keep = new Set([at]);
-    let size = 2 + JSON.stringify(ctx[at]).length;
-    for (let d = 1; d < ctx.length; d++) {
-      for (const i of [at - d, at + d]) {
-        if (i < 0 || i >= ctx.length) continue;
-        const n = JSON.stringify(ctx[i]).length + 1;
-        if (size + n > max) return JSON.stringify(ctx.filter((_, k) => keep.has(k)));
-        keep.add(i); size += n;
-      }
-    }
-    return JSON.stringify(ctx.filter((_, k) => keep.has(k)));
+  // Garder la photo ou le fichier d'un message comme preuve pendant 1 an (caché, même pour l'admin)
+  keepEvidence(r) {
+    if (r.blob_id) this.sql.exec('INSERT OR IGNORE INTO evidence (blob_id, chat_id, msg_id, at) VALUES (?, ?, ?, ?)', r.blob_id, r.chat_id, r.id, Date.now());
   }
   // Un message avec des gros mots ou du harcèlement : il part tout seul dans les signalements
-  // de l'admin, avec les 30 messages d'avant de la conversation.
+  // de l'admin, avec les messages autour.
   autoReport(chatId, msgId, text) {
     try {
       const found = badWords(text);
       if (!found) return;
       const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), msgId, chatId);
       if (!r || r.deleted) return;
+      // La photo ou le fichier est gardé comme preuve, caché : personne ne peut le voir
+      this.keepEvidence(r);
       const label = this.labelOf(r);
       const snap = label ? `[${label}] ${r.text || ''}` : r.text || text;
       const author = this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?';
@@ -606,7 +593,7 @@ export class Papote extends DurableObject {
         `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
          VALUES (?, 'auto', ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
         r.id, chatId, r.from_uid, cat, note.slice(0, 300), String(snap).trim().slice(0, 1000), Date.now(),
-        author, this.contextJson(this.reportContext(chatId, r.seq, 'auto'), r.id),
+        author, JSON.stringify(this.reportContext(chatId, r.seq, 'auto')),
       );
       this.sendReportCount();
       // Grave (enfant en danger, détresse, crime, harcèlement) : notification sur le téléphone de l'admin.
@@ -888,7 +875,8 @@ export class Papote extends DurableObject {
     if (!this.sessionOk(uid, sid)) return { ok: false, out: true };
     if (!this.isMember(chatId, uid)) return { ok: false };
     const m = this.one('SELECT id, from_uid, once FROM messages WHERE blob_id = ? AND chat_id = ?', blobId, chatId);
-    if (!m || !m.once) return { ok: true };
+    // Effacée (même si elle est gardée comme preuve) : plus personne ne peut la voir
+    if (!m || !m.once) return { ok: !!this.one('SELECT 1 AS x FROM blobs WHERE id = ? AND chat_id = ?', blobId, chatId) };
     if (m.from_uid === uid) return { ok: false, gone: true };
     if (this.one('SELECT 1 AS x FROM views WHERE msg_id = ? AND uid = ?', m.id, uid)) return { ok: false, gone: true };
     this.sql.exec('INSERT INTO views (msg_id, uid) VALUES (?, ?)', m.id, uid);
@@ -1820,7 +1808,7 @@ const OPS = {
     must(this.hit(`report:${uid}`, 30, HOUR), 'too-many');
     // Ce que l'admin verra : le texte, mais jamais la photo ou le fichier lui-même
     let snap = r.text || '';
-    if (r.blob_id) this.sql.exec('INSERT OR IGNORE INTO evidence (blob_id, chat_id, msg_id, at) VALUES (?, ?, ?, ?)', r.blob_id, chatId, r.id, Date.now());
+    this.keepEvidence(r);
     if (r.once) snap = `[📷 Photo à voir une fois] ${snap}`;
     else if (r.blob_id) snap = `[${r.kind === 'image' ? '📷 Photo' : r.kind === 'voice' ? '🎤 Message vocal' : '📎 Fichier'}] ${snap}`;
     else if (r.gif) snap = `[GIF] ${snap}`;
@@ -1831,7 +1819,7 @@ const OPS = {
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       r.id, uid, chatId, r.from_uid, reason, String(note || '').trim().slice(0, 300), snap.trim().slice(0, 1000), Date.now(),
       this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?',
-      this.contextJson(this.reportContext(chatId, r.seq, uid), r.id),
+      JSON.stringify(this.reportContext(chatId, r.seq, uid)),
     );
     this.sendReportCount();
     return { admins: this.adminNames().length > 0 };
@@ -1875,12 +1863,15 @@ const OPS = {
       if (r.note) it.notes.push(r.note);
       it.by.push(r.reporter === 'auto' ? 'la détection automatique' : r.reporter_name || '?');
     }
-    // La conversation autour : 10000 messages avant et 10000 après, relue maintenant.
+    // La conversation autour : 10 messages avant et 10 après, relue maintenant.
     // On garde aussi ceux qui étaient là au moment du signalement (même s'ils ont été effacés depuis).
     for (const it of byMsg.values()) {
       if (it.live) {
-        const now = this.reportContext(it.live.chatId, it.live.seq, it.live.reporter, 10000, 10000);
-        const all = new Map([...it.context, ...now].map((c) => [c.id, c]));
+        const now = this.reportContext(it.live.chatId, it.live.seq, it.live.reporter);
+        // Les anciens signalements ont pu garder plus de messages : on n'en montre que 10 de chaque côté
+        const i = it.context.findIndex((c) => c.id === it.msgId);
+        const saved = (i < 0 ? it.context.slice(-10) : it.context.slice(Math.max(0, i - 10), i + 11)).map((c) => ({ ...c, media: false }));
+        const all = new Map([...saved, ...now].map((c) => [c.id, c]));
         it.context = [...all.values()].sort((a, b) => (a.at || 0) - (b.at || 0));
       }
       delete it.live;
@@ -1902,6 +1893,18 @@ const OPS = {
     }
     this.sql.exec('UPDATE reports SET done = 1 WHERE msg_id = ?', msgId);
     this.sendReportCount();
+  },
+
+  // L'admin : supprimer une photo ou un fichier près d'un message signalé, SANS le voir.
+  // Il disparaît pour tout le monde, mais reste caché comme preuve pendant 1 an.
+  adminDropMedia(uid, { msgId, mediaId }) {
+    must(this.isAdmin(uid));
+    const rep = this.one('SELECT r.chat_id, r.reporter, m.seq FROM reports r JOIN messages m ON m.id = r.msg_id WHERE r.msg_id = ? AND r.done = 0', String(msgId));
+    must(rep, 'not-found');
+    must(this.reportContext(rep.chat_id, rep.seq, rep.reporter).some((c) => c.id === mediaId && c.media), 'not-found');
+    const r = this.one('SELECT * FROM messages WHERE id = ?', mediaId);
+    this.keepEvidence(r);
+    this.wipeMsg(r);
   },
 
   // L'admin : bannir (ou débannir) un compte. Banni = déconnecté partout, ne peut plus se reconnecter,

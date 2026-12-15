@@ -2,3 +2,6 @@ node_modules/
 .wrangler/
 .dev.vars
 *.log
+
+# Réglages locaux et comptes de test (jamais sur GitHub)
+.claude/

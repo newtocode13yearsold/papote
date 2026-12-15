@@ -163,6 +163,18 @@ async function resetLink(u) {
   } catch (err) { toast(errText(err), 'bad'); }
 }
 
+async function dropMedia(it, c) {
+  const okd = await ask({
+    icon: '🧹', title: 'Supprimer sans voir ?', ok: 'Supprimer', danger: true,
+    text: `Ce que ${c.who} a envoyé disparaît pour tout le monde. C’est gardé 1 an comme preuve, caché : personne ne peut le voir, même pas toi.`,
+  });
+  if (!okd) return;
+  try {
+    await api.call('adminDropMedia', { msgId: it.msgId, mediaId: c.id });
+    toast('🧹 Supprimé.', 'ok');
+    await refresh();
+  } catch (err) { toast(errText(err), 'bad'); }
+}
 async function moderate(it, action) {
   if (action === 'delete') {
     const okd = await ask({
@@ -412,6 +424,11 @@ function renderReports() {
       const msg = mk('div', 'adm-msg' + (c.who === it.author ? ' author' : '') + (isIt ? ' reported' : ''));
       msg.append(mk('span', 'adm-msg-who', c.who), mk('span', 'adm-msg-text', c.text || '(vide)'));
       if (isIt) { msg.append(mk('span', 'adm-msg-flag', '🚩 Message signalé')); target = msg; }
+      if (c.media && !isIt) {
+        const rm = mk('button', 'btn tiny danger', 'Supprimer sans voir'); rm.type = 'button';
+        rm.onclick = () => dropMedia(it, c);
+        msg.append(rm);
+      }
       conv.append(msg);
     }
     if (!ctx.some((c) => c.id === it.msgId)) {
