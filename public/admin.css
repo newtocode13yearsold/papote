@@ -330,7 +330,7 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
     border-right: 0; border-top: 1px solid var(--line); gap: 0;
   }
   .adm-brand, .adm-nav-foot { display: none; }
-  .adm-tabs { grid-template-columns: repeat(6, minmax(0, 1fr)); width: 100%; gap: 0; }
+  .adm-tabs { grid-template-columns: repeat(7, auto); width: 100%; gap: 0; }
   .adm-tab { flex-direction: column; gap: 3px; padding: 7px 1px; font-size: clamp(9.5px, 2.8vw, 11.5px); text-align: center; position: relative; }
   .adm-count { position: absolute; top: 2px; right: calc(50% - 24px); min-width: 18px; height: 18px; font-size: 11px; padding: 0 5px; }
   .adm-main { padding: 20px 14px calc(90px + env(safe-area-inset-bottom)); }
@@ -352,3 +352,10 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
   .st-hbar { grid-template-columns: minmax(96px, auto) 1fr auto; font-size: 13px; }
   .st-periods { width: 100%; }
 }
+
+/* Raison d'une décision, messages reçus */
+.adm-why { display: grid; gap: 10px; color: var(--text); }
+.adm-dlg-field :is(select, textarea) { width: 100%; padding: 10px 12px; border-radius: 12px; border: 1px solid var(--line); background: var(--panel-2); color: inherit; font: inherit; font-weight: 400; resize: vertical; }
+.adm-contact-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
+.adm-urgent p { margin: 0 0 8px; }
+.adm-urgent a { color: inherit; }

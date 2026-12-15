@@ -57,7 +57,7 @@
         </label>
         <label class="check-row">
           <input type="checkbox" name="rules" required>
-          <span>J’accepte <a href="#" id="rulesLink">les règles de Papote</a> : je respecte les autres, pas de harcèlement, pas de photo de quelqu’un sans son accord.</span>
+          <span>J’accepte <a href="#" id="rulesLink">les règles</a> et <a href="/conditions" target="_blank">les conditions d’utilisation</a> de Papote : je respecte les autres, pas de harcèlement, pas de photo de quelqu’un sans son accord.</span>
         </label>
         <button class="btn primary" type="submit">Créer mon compte</button>
       </form>
@@ -97,6 +97,11 @@
       </form>
 
       <p id="authMsg" class="msg" role="status"></p>
+      <p class="settings-note" id="authContest" hidden><a href="/contact?motif=contester" target="_blank">Contester cette décision</a></p>
+      <nav class="legal-links" aria-label="Pages légales">
+        <a href="/conditions" target="_blank">Conditions</a> <a href="/confidentialite" target="_blank">Confidentialité</a>
+        <a href="/mentions-legales" target="_blank">Mentions légales</a> <a href="/contact" target="_blank">Contact</a>
+      </nav>
     </div>
   </main>
 
@@ -355,6 +360,11 @@
 
       <h3>Règles</h3>
       <button class="btn ghost small" type="button" id="rulesBtn">Lire les règles de Papote</button>
+      <button class="btn ghost small" type="button" id="noticesBtn">Signalements et décisions</button>
+      <nav class="legal-links" aria-label="Pages légales">
+        <a href="/conditions" target="_blank">Conditions</a> <a href="/confidentialite" target="_blank">Confidentialité</a>
+        <a href="/mentions-legales" target="_blank">Mentions légales</a> <a href="/contact" target="_blank">Contact</a>
+      </nav>
 
       <h3>Mon humeur</h3>
       <div class="inline-row">
@@ -447,6 +457,9 @@
       </div>
 
       <h3>Mon compte</h3>
+      <button class="btn ghost small" type="button" id="myDataBtn">Télécharger mes données</button>
+      <button class="btn ghost small" type="button" id="emailBtn">Corriger mon email</button>
+      <p class="settings-note">Un fichier avec ton compte, tes réglages et tous les messages que tu as écrits.</p>
       <button class="btn ghost small danger" type="button" id="deleteMeBtn">Supprimer mon compte</button>
       <p class="settings-note">Efface ton compte et tes messages pour toujours.</p>
     </div>
@@ -471,7 +484,7 @@
   <!-- Voir une photo en grand -->
   <dialog id="viewer" class="viewer" aria-label="Photo">
     <img id="viewerImg" alt="">
-    <p class="viewer-note" id="viewerNote" hidden>Photo à voir une fois : elle disparaît quand tu fermes.</p>
+    <p class="viewer-note" id="viewerNote" hidden>Photo à voir une fois : elle disparaît quand tu fermes. Papote la garde cachée 7 jours, au cas où quelqu’un la signale.</p>
     <div class="viewer-bar">
       <a class="icon-btn" id="viewerSave" title="Enregistrer la photo" aria-label="Enregistrer la photo">
         <svg viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M5 21h14"/></svg>

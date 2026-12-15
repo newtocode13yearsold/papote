@@ -57,6 +57,11 @@
           <svg viewBox="0 0 24 24"><path d="M4 5h11v8H9l-3 3v-3H4zM18 9h2v8h-2v3l-3-3h-4"/></svg>
           <span>Groupes</span>
         </button>
+        <button class="adm-tab" type="button" role="tab" data-tab="contacts">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18v12H3zM3 7l9 6 9-6"/></svg>
+          <span>Messages</span>
+          <b class="adm-count" id="navContacts" hidden>0</b>
+        </button>
         <button class="adm-tab" type="button" role="tab" data-tab="help">
           <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 3.5 2.3c-.6.3-1 .9-1 1.6V14M12 17.5h.01"/></svg>
           <span>Cas grave</span>
@@ -161,6 +166,17 @@
         <div class="adm-groups" id="groupList"></div>
       </section>
 
+      <!-- Page Contact et contestations -->
+      <section class="adm-view" id="view-contacts" hidden>
+        <header class="adm-head">
+          <div>
+            <h1>Messages reçus</h1>
+            <p class="adm-sub">Page Contact et contestations. Relis vraiment chaque décision contestée, et réponds avant 1 mois. Danger grave : n’attends pas, va dans « Cas grave ».</p>
+          </div>
+        </header>
+        <div class="adm-reports" id="contactList"></div>
+      </section>
+
       <!-- Cas grave -->
       <section class="adm-view" id="view-help" hidden>
         <header class="adm-head">
@@ -172,7 +188,7 @@
         <ol class="adm-steps">
           <li>
             <strong>Préviens tout de suite un adulte de confiance (un parent).</strong>
-            <span>Tu n’as pas à gérer ça tout seul.</span>
+            <span>Tu n’as pas à gérer ça tout seul. Si quelqu’un est en danger, la loi oblige Papote à prévenir vite la police (règlement européen DSA, article 18).</span>
           </li>
           <li>
             <strong>Bannis le compte, mais ne le supprime pas.</strong>

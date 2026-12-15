@@ -43,6 +43,7 @@ const errText = (err) => ERRORS[err?.code] || 'Ça n’a pas marché. Réessaie.
 let data = null;      // { users, stats }
 let reports = [];
 let groups = [];
+let contacts = [];
 let filter = 'all';
 let tab = 'home';
 
@@ -111,37 +112,65 @@ function ask({ title, text, ok = 'OK', danger = false, icon = '❓', typeName = 
   });
 }
 
+// La raison d'une décision (obligatoire : la personne la voit). Mêmes clés que DECISIONS dans src/index.js
+const DECISIONS = [
+  ['harcelement', 'Harcèlement, insultes ou moqueries'], ['menace', 'Menace ou violence'], ['haine', 'Racisme ou haine'],
+  ['intime', 'Photo intime ou gênante de quelqu’un'], ['enfant', 'Mise en danger d’un enfant'], ['illegal', 'Contenu ou activité illégale'],
+  ['usurpation', 'Se fait passer pour quelqu’un d’autre'], ['autre', 'Autre chose qui ne respecte pas les règles'],
+];
+function noteField(label) {
+  const box = mk('label', 'adm-dlg-field');
+  const note = mk('textarea'); note.rows = 2; note.maxLength = 300;
+  note.placeholder = 'Pas obligatoire. N’écris jamais qui a signalé.';
+  box.append(mk('span', '', label), note);
+  return { box, value: () => note.value };
+}
+function reasonField() {
+  const wrap = mk('div', 'adm-why');
+  const box = mk('label', 'adm-dlg-field');
+  const sel = mk('select');
+  for (const [v, t] of DECISIONS) { const o = mk('option', '', t); o.value = v; sel.append(o); }
+  box.append(mk('span', '', 'Raison (la personne la verra)'), sel);
+  const note = noteField('Explique en une phrase');
+  wrap.append(box, note.box);
+  return { box: wrap, value: () => ({ reason: sel.value, note: note.value() }) };
+}
+
 // ---------- Les actions ----------
 async function ban(u, banned) {
+  const why = reasonField();
   if (banned) {
     const okd = await ask({
       icon: '⛔', title: `Bannir ${u.username} ?`, ok: 'Bannir', danger: true,
       text: [
         `${u.username} sera déconnecté partout et ne pourra plus se reconnecter. On ne peut plus le trouver en cherchant son pseudo.`,
         'Ses messages restent (ils peuvent servir de preuve). Tu pourras le débannir plus tard.',
+        why.box,
       ],
     });
     if (!okd) return;
   }
   try {
-    await api.call('adminBan', { other: u.uid, banned });
+    await api.call('adminBan', { other: u.uid, banned, ...(banned ? why.value() : {}) });
     toast(banned ? `⛔ ${u.username} est banni.` : `✅ ${u.username} n’est plus banni.`, 'ok');
     await refresh();
   } catch (err) { toast(errText(err), 'bad'); }
 }
 
 async function wipe(u) {
+  const why = reasonField();
   const okd = await ask({
     icon: '🗑️', title: `Supprimer ${u.username} pour toujours ?`, ok: 'Supprimer pour toujours', danger: true, typeName: u.username,
     text: [
       'Son compte, ses conversations seul à seul, ses messages dans les groupes, sa photo et ses stickers seront effacés.',
       mk('p', 'adm-warn', 'On ne pourra pas revenir en arrière.'),
-      'Les signalements et les preuves sont gardés. Dans un cas grave, bannis plutôt : ses messages restent comme preuve.',
+      'Les signalements et les preuves sont gardés. Dans un cas grave, bannis plutôt : ses messages restent comme preuve, et la personne peut lire la raison (ici, elle la voit seulement si elle est connectée).',
+      why.box,
     ],
   });
   if (!okd) return;
   try {
-    await api.call('adminDelete', { other: u.uid });
+    await api.call('adminDelete', { other: u.uid, ...why.value() });
     toast(`🗑️ Le compte de ${u.username} est supprimé.`, 'ok');
     await refresh();
   } catch (err) { toast(errText(err), 'bad'); }
@@ -177,16 +206,32 @@ async function dropMedia(it, c) {
     await refresh();
   } catch (err) { toast(errText(err), 'bad'); }
 }
+async function dropEvidence(it) {
+  const okd = await ask({
+    icon: '🔥', title: 'Effacer la preuve pour toujours ?', ok: 'Effacer la preuve', danger: true,
+    text: [
+      'La photo ou le fichier gardé pour ce signalement sera détruit. La police ne pourra plus le demander.',
+      mk('p', 'adm-warn', 'Fais d’abord contacter PHAROS ou la police par un adulte, et suis leur réponse. On ne pourra pas revenir en arrière.'),
+    ],
+  });
+  if (!okd) return;
+  try {
+    await api.call('adminDropEvidence', { msgId: it.msgId });
+    toast('🔥 Preuve effacée.', 'ok');
+    await refresh();
+  } catch (err) { toast(errText(err), 'bad'); }
+}
 async function moderate(it, action) {
+  const why = noteField('Un mot pour l’auteur du message');
   if (action === 'delete') {
     const okd = await ask({
       icon: '🧹', title: 'Supprimer ce message ?', ok: 'Supprimer le message', danger: true,
-      text: `Le message de ${it.author} disparaît pour tout le monde. Le signalement est rangé dans les « traités ».`,
+      text: [`Le message de ${it.author} disparaît pour tout le monde. ${it.author} est prévenu avec la raison du signalement, et peut contester. Les personnes qui ont signalé sont prévenues aussi.`, why.box],
     });
     if (!okd) return;
   }
   try {
-    await api.call('adminModerate', { msgId: it.msgId, action });
+    await api.call('adminModerate', { msgId: it.msgId, action, note: why.value() });
     toast(action === 'delete' ? '🧹 Message supprimé.' : '✅ Signalement classé.', 'ok');
     await refresh();
   } catch (err) { toast(errText(err), 'bad'); }
@@ -194,18 +239,20 @@ async function moderate(it, action) {
 
 async function kick(g, m) {
   const last = g.members.length <= 1;
+  const why = reasonField();
   const okd = await ask({
     icon: '👋', title: `Retirer ${m.username} de « ${g.title} » ?`, ok: last ? 'Retirer et supprimer le groupe' : 'Retirer', danger: true,
     text: last
-      ? [mk('p', 'adm-warn', `${m.username} est le dernier membre : le groupe et ses messages seront supprimés pour toujours.`)]
+      ? [mk('p', 'adm-warn', `${m.username} est le dernier membre : le groupe et ses messages seront supprimés pour toujours.`), m.me ? '' : why.box]
       : [
         `${m.username} ne verra plus ce groupe ni ses messages. Les messages déjà envoyés restent pour les autres.`,
-        'Son compte n’est pas banni. Un ami qui est encore dans le groupe pourra l’y ajouter de nouveau.',
+        'Son compte n’est pas banni. Un ami qui est encore dans le groupe pourra l’y inviter de nouveau.',
+        m.me ? '' : why.box,
       ],
   });
   if (!okd) return;
   try {
-    await api.call('adminKick', { chatId: g.id, other: m.uid });
+    await api.call('adminKick', { chatId: g.id, other: m.uid, ...why.value() });
     toast(`👋 ${m.username} n’est plus dans « ${g.title} ».`, 'ok');
   } catch (err) { toast(errText(err), 'bad'); }
   await refresh().catch(() => {});
@@ -290,6 +337,7 @@ function renderHome() {
     ['💬', s.messagesToday, 'messages', 'dans les dernières 24 h · voir les stats', () => show('stats')],
     ['👪', s.groups, 'groupes', '', () => { $('groupSearch').value = ''; show('groups'); }],
     ['🚩', s.reports, 'à traiter', `${s.reportsDone} déjà traités`, () => show('reports'), s.reports ? 'hot' : ''],
+    ['✉️', s.contacts, 'messages reçus', 'sans réponse', () => show('contacts'), s.contacts ? 'hot' : ''],
     ['⛔', s.banned, 'bannis', '', () => { filter = 'banned'; show('users'); }],
   ];
   $('stats').replaceChildren(...cards.map(([icon, n, label, sub, fn, cls]) => {
@@ -443,6 +491,19 @@ function renderReports() {
     if (target) requestAnimationFrame(() => { conv.scrollTop = target.offsetTop - conv.clientHeight / 2 + target.offsetHeight / 2; });
 
     if (it.kept) card.append(mk('p', 'adm-info', '🔒 La photo ou le fichier est gardé 1 an comme preuve. Personne ne peut le voir, même pas toi.'));
+    if (it.kept && it.reasons.some((x) => ['enfant', 'intime', 'auto-enfant'].includes(x))) {
+      const box = mk('div', 'adm-info adm-urgent');
+      const link = mk('a', '', 'internet-signalement.gouv.fr (PHAROS)'); link.href = 'https://www.internet-signalement.gouv.fr'; link.target = '_blank'; link.rel = 'noopener';
+      const p = mk('p', '', '⚖️ Si c’est une image sexuelle d’un mineur, la garder peut être interdit par la loi. Un adulte doit contacter vite la police (17) ou ');
+      p.append(link, '. Ne regarde pas l’image et ne l’envoie à personne. Garde ce signalement ouvert jusqu’à leur réponse.');
+      box.append(p);
+      if (it.canDrop) {
+        const b = mk('button', 'btn tiny danger', 'Effacer la preuve'); b.type = 'button';
+        b.onclick = () => dropEvidence(it);
+        box.append(b);
+      }
+      card.append(box);
+    }
     if (it.gone) card.append(mk('p', 'adm-info', 'Ce message a déjà été supprimé.'));
 
     const acts = mk('footer', 'adm-report-acts');
@@ -466,10 +527,48 @@ function renderReports() {
   }));
 }
 
+// ---------- Messages de la page Contact, contestations ----------
+const CONTACT_LABEL = { question: '❓ Question', donnees: '🔐 Données personnelles', contester: '⚖️ Contestation', illegal: '🚨 Contenu illégal' };
+const drafts = new Map(); // la page se redessine quand ça bouge : on garde les réponses en cours
+function renderContacts() {
+  const box = $('contactList');
+  if (!contacts.length) return box.replaceChildren(mk('p', 'adm-empty', 'Aucun message pour le moment.'));
+  box.replaceChildren(...contacts.map((c) => {
+    const card = mk('article', 'adm-report');
+    const tags = mk('div', 'adm-reasons');
+    tags.append(mk('span', 'tag ' + (c.kind === 'illegal' ? 'bad' : 'warn'), CONTACT_LABEL[c.kind] || c.kind));
+    if (c.doneAt) tags.append(mk('span', 'tag', 'Répondu'));
+    const who = c.username ? `De ${c.username}` : c.name ? `Se présente comme « ${c.name} » (pas vérifié)` : 'Sans pseudo';
+    card.append(tags, mk('small', 'adm-muted', `${who} · ${ago(c.at)}`), mk('p', 'adm-contact-text', c.text));
+    if (c.doneAt) { card.append(mk('blockquote', 'adm-quote', c.answer)); return card; }
+    const label = mk('label', 'adm-dlg-field');
+    const text = mk('textarea'); text.rows = 3; text.maxLength = 2000; text.value = drafts.get(c.id) || '';
+    text.oninput = () => drafts.set(c.id, text.value);
+    label.append(mk('span', '', 'Ta réponse'), text);
+    const send = mk('button', 'btn primary small', 'Répondre'); send.type = 'button';
+    send.onclick = async () => {
+      if (!text.value.trim()) return text.focus();
+      send.disabled = true;
+      try {
+        await api.call('adminAnswer', { contactId: c.id, text: text.value });
+        drafts.delete(c.id);
+        toast('✅ Réponse envoyée.', 'ok');
+        await refresh();
+      } catch (err) { send.disabled = false; toast(errText(err), 'bad'); }
+    };
+    const foot = mk('footer', 'adm-report-acts'); foot.append(send);
+    card.append(label, foot);
+    return card;
+  }));
+}
+
 function renderCounts() {
   const n = data?.stats.reports || 0;
   $('navReports').hidden = !n;
   $('navReports').textContent = n;
+  const k = data?.stats.contacts || 0;
+  $('navContacts').hidden = !k;
+  $('navContacts').textContent = k;
   document.title = (n ? `(${n}) ` : '') + 'Papote — tableau de bord admin';
 }
 
@@ -481,6 +580,8 @@ function render() {
   if (tab === 'groups') renderGroups();
   if (tab === 'reports') renderReports();
   if (tab === 'stats') renderStats();
+  // pas pendant qu'on écrit une réponse : le curseur sauterait
+  if (tab === 'contacts' && document.activeElement?.tagName !== 'TEXTAREA') renderContacts();
 }
 
 // ---------- Statistiques ----------
@@ -928,8 +1029,8 @@ async function refresh() {
   if (loading) return loading;
   loading = (async () => {
     try {
-      const [o, r, g] = await Promise.all([api.call('adminOverview'), api.call('adminReports'), api.call('adminGroups')]);
-      data = o; reports = r; groups = g;
+      const [o, r, g, c] = await Promise.all([api.call('adminOverview'), api.call('adminReports'), api.call('adminGroups'), api.call('adminContacts')]);
+      data = o; reports = r; groups = g; contacts = c;
       render();
     } finally { loading = null; }
   })();
@@ -960,7 +1061,7 @@ async function onReady() {
     $('gate').hidden = true;
     $('app').hidden = false;
     const want = location.hash.slice(1);
-    show(['home', 'stats', 'reports', 'users', 'groups', 'help'].includes(want) ? want : 'home', false);
+    show(['home', 'stats', 'reports', 'users', 'groups', 'contacts', 'help'].includes(want) ? want : 'home', false);
   }
 }
 

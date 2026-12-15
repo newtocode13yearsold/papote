@@ -27,7 +27,7 @@ Et aussi :
   les acceptent à leur prochaine connexion). Un message gênant → clic droit / appui long → « Signaler ».
   L'admin le voit dans *Personnaliser → Messages signalés* et peut le supprimer pour tout le monde
   (les photos signalées ne lui sont jamais montrées, seulement le texte).
-- **Bannir** : l'admin peut bannir un compte (*Personnaliser → Comptes bannis*, ou depuis un message signalé).
+- **Bannir** : l'admin peut bannir un compte (tableau de bord admin → *Comptes*, ou depuis un message signalé).
   Le compte est déconnecté partout et ne peut plus se reconnecter.
 - **Retirer quelqu'un d'un groupe** : dans le tableau de bord admin → *Groupes*, l'admin voit les groupes et
   leurs membres (jamais les messages) et peut retirer quelqu'un. Ses messages restent, son compte aussi.
@@ -50,6 +50,18 @@ Et aussi :
 - **Preuves** : la photo ou le fichier d'un message signalé est gardé 1 an, même si le message est effacé,
   pour la police si besoin (personne ne peut le voir dans Papote). Les photos « à voir une fois » restent
   encore 7 jours cachées après avoir été vues, pour pouvoir les signaler.
+- **Pages légales** (lisibles sans compte) : `/conditions`, `/confidentialite`, `/mentions-legales` et `/contact`.
+  La page Contact marche sans email : on reçoit un code secret pour lire la réponse. L'admin répond dans
+  tableau de bord → *Messages*.
+- **Modération juste (DSA)** : celui qui signale reçoit une confirmation puis la décision ; la personne
+  sanctionnée est prévenue avec la raison et peut contester pendant 6 mois (*Personnaliser → Signalements et
+  décisions*, ou page Contact si le compte est suspendu). On ne dit jamais qui a signalé.
+- **Mes données (RGPD)** : *Personnaliser → Mon compte* → télécharger ses données (JSON) ou corriger son email.
+- **Durées de conservation** : les constantes `KEEP_…` en haut de `src/index.js` (signalement traité 1 an,
+  jamais traité 6 mois, preuve 1 an, décisions 6 mois). Elles sont écrites aussi dans `confidentialite.html` :
+  change les deux. Le ménage passe au moins une fois par jour.
+- **Image sexuelle d'un mineur** : le tableau de bord dit de contacter PHAROS ou la police, et l'admin peut
+  effacer la preuve pour de bon (sans la voir) quand ils ont répondu.
 - **Sécurité** : `public/_headers` ajoute les en-têtes de sécurité (CSP, anti-iframe…) à toutes les pages,
   et un cookie ne marche plus du tout après une déconnexion, un nouveau mot de passe ou un bannissement.
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,

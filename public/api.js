@@ -4,7 +4,7 @@
 //   Si le réseau coupe, on se reconnecte tout seul, et les messages en attente partent dès que ça revient.
 
 export class ApiError extends Error {
-  constructor(code) { super(code); this.code = code; }
+  constructor(code, reason = '') { super(code); this.code = code; this.reason = reason; } // reason : pourquoi le compte est suspendu
 }
 
 // Le mot de passe ne quitte jamais l'appareil tel quel : on envoie une "empreinte"
@@ -36,7 +36,7 @@ async function post(path, body) {
     throw new ApiError('network');
   }
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new ApiError(data.error || 'server');
+  if (!r.ok) throw new ApiError(data.error || 'server', data.reason);
   return data;
 }
 
@@ -227,6 +227,19 @@ export const api = {
     const r = await post('/api/delete-account', { email, key: await passwordKey(email, password) });
     stop();
     return r;
+  },
+  // Corriger mon email : la clé du mot de passe dépend de l'email, il faut donc la refaire
+  async changeEmail(email, newEmail, password) {
+    return post('/api/change-email', {
+      email, newEmail, key: await passwordKey(email, password), newKey: await passwordKey(newEmail, password),
+    });
+  },
+  // Télécharger mes données -> le fichier (Blob)
+  async myData() {
+    let r;
+    try { r = await fetch('/api/my-data', { cache: 'no-store', credentials: 'same-origin' }); } catch { throw new ApiError('network'); }
+    if (!r.ok) throw new ApiError((await r.json().catch(() => ({}))).error || 'server');
+    return r.blob();
   },
   async logout() {
     stop();

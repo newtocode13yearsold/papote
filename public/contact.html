@@ -1,0 +1,56 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contact — Papote</title>
+  <meta name="description" content="Poser une question, contester une décision, demander ses données ou signaler un contenu illégal.">
+  <meta name="theme-color" content="#6d4aff">
+  <link rel="icon" href="/icons/icon-192.png">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/legal.css">
+  <script src="/theme-boot.js"></script>
+</head>
+<body class="legal-page">
+  <header class="legal-top"><a class="legal-home" href="/">← Papote</a><nav aria-label="Pages légales"><a href="/conditions">Conditions d’utilisation</a><a href="/confidentialite">Confidentialité</a><a href="/mentions-legales">Mentions légales</a><a href="/contact" aria-current=page>Contact</a></nav></header>
+  <main class="legal">
+    <h1>Contact</h1>
+    <p>Pas besoin de compte ni d’email. Après l’envoi, tu reçois un <strong>code</strong> : il sert à lire la réponse ici.</p>
+    <div class="legal-short"><p><strong>Danger maintenant ? N’attends pas la réponse : appelle le 17 ou le 112.</strong> Harcèlement : 3018. Enfant en danger : 119. Envie de mourir : 3114.</p></div>
+    <form class="form" id="contactForm">
+      <label>Sujet
+        <select name="kind" id="kind">
+          <option value="question">Une question</option>
+          <option value="contester">Contester une décision (message supprimé, compte suspendu…)</option>
+          <option value="donnees">Mes données personnelles</option>
+          <option value="illegal">Signaler un contenu illégal</option>
+        </select>
+      </label>
+      <label>Ton pseudo Papote (si tu en as un)
+        <input type="text" name="name" maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <label>Ton message
+        <textarea name="text" rows="6" required minlength="10" maxlength="2000"></textarea>
+        <small id="kindHelp"></small>
+      </label>
+      <button class="btn primary" type="submit">Envoyer</button>
+      <p class="msg" id="contactMsg" role="status"></p>
+    </form>
+    <section class="legal-code" id="codeBox" hidden>
+      <h2>C’est envoyé ✓</h2>
+      <p>Note bien ce code, on ne pourra pas te le redonner :</p>
+      <p class="code" id="codeOut"></p>
+      <button class="btn ghost small" type="button" id="codeCopy">Copier le code</button>
+    </section>
+    <h2>Lire la réponse</h2>
+    <form class="form" id="answerForm">
+      <label>Ton code
+        <input type="text" name="code" required maxlength="40" autocomplete="off" autocapitalize="off" spellcheck="false">
+      </label>
+      <button class="btn ghost" type="submit">Voir la réponse</button>
+      <div id="answerOut" role="status"></div>
+    </form>
+  </main>
+  <script type="module" src="/contact.js"></script>
+</body>
+</html>
