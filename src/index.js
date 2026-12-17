@@ -2119,7 +2119,9 @@ const OPS = {
         activeToday: users.filter((u) => !u.banned && (u.online || u.lastSeen > now - DAY)).length,
         newWeek: users.filter((u) => u.createdAt > now - 7 * DAY).length,
         banned: users.filter((u) => u.banned).length,
-        messagesToday: count('SELECT COUNT(*) AS n FROM messages WHERE at > ?', now - DAY),
+        // Le compteur (tally) : compte aussi les messages effacés ou éphémères déjà disparus.
+        // Il est rangé heure par heure : on prend l'heure en cours + les 23 d'avant (≈ 24 h).
+        messagesToday: count('SELECT COALESCE(SUM(n), 0) AS n FROM tally WHERE hour > ?', Math.floor((now - DAY) / HOUR)),
         groups: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 1'),
         reports: this.pendingReports(),
         contacts: count('SELECT COUNT(*) AS n FROM contacts WHERE done_at IS NULL'),
