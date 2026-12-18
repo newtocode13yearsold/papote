@@ -1352,7 +1352,7 @@ export class Papote extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
-    if (typeof raw !== 'string' || raw.length > 20000) return;
+    if (typeof raw !== 'string' || raw.length > 70000) return; // un message de 10 000 caractères grossit une fois en JSON
     let msg;
     try { msg = JSON.parse(raw); } catch { return; }
     const att = ws.deserializeAttachment();
@@ -1861,7 +1861,7 @@ const OPS = {
     must(r, 'not-found');
     must(r.from_uid === uid && !r.deleted && !r.poll && !r.sticker && !r.once);
     text = typeof text === 'string' ? text : '';
-    must(text.length <= 1000, 'too-long');
+    must(text.length <= 10000, 'too-long');
     must(r.blob_id || r.gif || text.trim().length > 0, 'empty');
     if (text !== r.text) {
       this.sql.exec('UPDATE messages SET text = ?, edited_at = ? WHERE id = ?', text, Date.now(), r.id);
@@ -2451,7 +2451,7 @@ const OPS = {
     if (!c.is_group) must(!members.some((o) => o !== uid && this.isBlocked(uid, o)), 'blocked');
 
     text = typeof text === 'string' ? text : '';
-    must(text.length <= 1000, 'too-long');
+    must(text.length <= 10000, 'too-long');
     let b = null;
     if (blob != null) {
       b = this.one('SELECT * FROM blobs WHERE id = ? AND chat_id = ? AND uploader = ? AND used = 0', String(blob), chatId, uid);
@@ -2864,7 +2864,7 @@ const OPS = {
     must(c && c.accepted && this.isMember(chatId, uid));
     text = typeof text === 'string' ? text : '';
     must(text.trim().length > 0, 'empty');
-    must(text.length <= 1000, 'too-long');
+    must(text.length <= 10000, 'too-long');
     const now = Date.now();
     must(Number.isInteger(at) && at >= now + 30 * 1000 && at <= now + 60 * DAY, 'bad-time');
     must(this.one('SELECT COUNT(*) AS n FROM scheduled WHERE uid = ?', uid).n < 30, 'too-many-scheduled');

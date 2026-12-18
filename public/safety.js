@@ -81,7 +81,7 @@ const LEET = { 0: 'o', 1: 'i', 3: 'e', 4: 'a', 5: 's', 7: 't', '@': 'a', $: 's' 
 // Ce qui est trouvé dans un texte : { cat (la liste la plus grave), words } ou null si tout va bien
 function badWords(text) {
   if (!text) return null;
-  const t = String(text).slice(0, 2000).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
+  const t = String(text).slice(0, 10000).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '')
     .replace(/[’`´]/g, '\'').replace(/[013457@$]/g, (ch) => LEET[ch]);
   const hits = BAD_RE.filter((b) => b.re.test(t));
   if (!hits.length) return null;

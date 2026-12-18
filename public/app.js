@@ -2360,7 +2360,7 @@ textarea.addEventListener('keydown', (e) => {
 $('sendForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const text = textarea.value.trim();
-  if (text.length > 1000) return toast('Message trop long (1000 caractères max).');
+  if (text.length > 10000) return toast('Message trop long (10 000 caractères max).');
   if (editingId && openChatId) { saveEdit(text); return; }
   if (!text || !openChatId) return;
   const chatId = openChatId;
@@ -5544,7 +5544,7 @@ function saveDraft(chatId) {
   clearTimeout(draftTimer);
   const text = textarea.value;
   try {
-    if (text.trim()) localStorage.setItem(draftKey(chatId), text.slice(0, 1000));
+    if (text.trim()) localStorage.setItem(draftKey(chatId), text.slice(0, 10000));
     else localStorage.removeItem(draftKey(chatId));
   } catch {}
 }
@@ -5841,7 +5841,7 @@ function openScheduleDialog() {
   if (!c?.accepted) return;
   const text = document.createElement('textarea');
   text.rows = 3;
-  text.maxLength = 1000;
+  text.maxLength = 10000;
   text.placeholder = 'ex. Joyeux anniversaire ! 🎂';
   text.setAttribute('aria-label', 'Message à programmer');
   text.value = editingId ? '' : textarea.value.trim();
