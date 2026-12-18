@@ -41,6 +41,10 @@ const THEMES = ['auto', 'light', 'dark'];
 const WALLS = ['none', 'dots', 'grid', 'gradient', 'stars', 'hearts', 'waves', 'sunset', 'ocean', 'forest', 'candy', 'night'];
 const STATUS_MAX = 40;
 const SIZES = ['s', 'm', 'l'];
+const BUBBLES = ['round', 'soft', 'square'];
+const FONTS = ['system', 'rounded', 'serif', 'mono'];
+const DENSITIES = ['compact', 'normal', 'airy'];
+const MOTIONS = ['on', 'off'];
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 // Types que le navigateur peut afficher directement ; tout le reste est téléchargé
 const INLINE_TYPES = new Set([
@@ -2232,12 +2236,17 @@ const OPS = {
     return this.bannedList();
   },
 
-  // Mode nuit, couleur, fond, taille du texte
+  // Mode nuit, couleur, fond, taille du texte, bulles, police, espacement, animations
+  // (les 4 derniers sont facultatifs : une ancienne version de l'appli ne les envoie pas)
   prefs(uid, { prefs: p }) {
     must(p && typeof p === 'object'
       && THEMES.includes(p.theme) && WALLS.includes(p.wallpaper) && SIZES.includes(p.textSize)
       && typeof p.accent === 'string' && /^#[0-9a-f]{6}$/.test(p.accent), 'invalid');
-    const clean = { theme: p.theme, accent: p.accent, wallpaper: p.wallpaper, textSize: p.textSize };
+    const pick = (v, list, def) => (list.includes(v) ? v : def);
+    const clean = {
+      theme: p.theme, accent: p.accent, wallpaper: p.wallpaper, textSize: p.textSize,
+      bubble: pick(p.bubble, BUBBLES, 'round'), font: pick(p.font, FONTS, 'system'), density: pick(p.density, DENSITIES, 'normal'), motion: pick(p.motion, MOTIONS, 'on'),
+    };
     this.sql.exec('UPDATE users SET prefs = ? WHERE uid = ?', JSON.stringify(clean), uid);
   },
 

@@ -3435,7 +3435,7 @@ $('installDismiss').addEventListener('click', () => {
 });
 refreshInstallUI();
 
-// ---------- Personnaliser : mode nuit, couleur, fond, taille ----------
+// ---------- Personnaliser : mode nuit, couleur, fond, taille, bulles, police, espacement, animations ----------
 const Theme = window.PapoteTheme;
 const COLORS = [
   ['#6d4aff', 'Violet'], ['#2f6bff', 'Bleu'], ['#0ea5b7', 'Turquoise'], ['#16a34a', 'Vert'],
@@ -3472,6 +3472,10 @@ function refreshSettingsUI() {
   document.querySelectorAll('#themeChoice [data-theme]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.theme === p.theme)));
   document.querySelectorAll('#sizeChoice [data-size]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.size === p.textSize)));
   document.querySelectorAll('#walls [data-wall]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.wall === p.wallpaper)));
+  document.querySelectorAll('#bubbleChoice [data-bubble]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.bubble === p.bubble)));
+  document.querySelectorAll('#fontChoice [data-font]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.font === p.font)));
+  document.querySelectorAll('#densityChoice [data-density]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.density === p.density)));
+  document.querySelectorAll('#motionChoice [data-motion]').forEach((b) => b.setAttribute('aria-pressed', String(b.dataset.motion === p.motion)));
   let known = false;
   swatchBox.querySelectorAll('[data-color]').forEach((b) => {
     const on = b.dataset.color === p.accent;
@@ -3497,6 +3501,10 @@ function setPrefs(change) {
 document.querySelectorAll('#themeChoice [data-theme]').forEach((b) => b.addEventListener('click', () => setPrefs({ theme: b.dataset.theme })));
 document.querySelectorAll('#sizeChoice [data-size]').forEach((b) => b.addEventListener('click', () => setPrefs({ textSize: b.dataset.size })));
 document.querySelectorAll('#walls [data-wall]').forEach((b) => b.addEventListener('click', () => setPrefs({ wallpaper: b.dataset.wall })));
+document.querySelectorAll('#bubbleChoice [data-bubble]').forEach((b) => b.addEventListener('click', () => setPrefs({ bubble: b.dataset.bubble })));
+document.querySelectorAll('#fontChoice [data-font]').forEach((b) => b.addEventListener('click', () => setPrefs({ font: b.dataset.font })));
+document.querySelectorAll('#densityChoice [data-density]').forEach((b) => b.addEventListener('click', () => setPrefs({ density: b.dataset.density })));
+document.querySelectorAll('#motionChoice [data-motion]').forEach((b) => b.addEventListener('click', () => setPrefs({ motion: b.dataset.motion })));
 $('resetPrefs').addEventListener('click', () => setPrefs({ ...Theme.DEFAULT }));
 
 // Bouton lune / soleil : passe directement en mode nuit ou jour

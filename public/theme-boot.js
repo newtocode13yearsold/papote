@@ -1,11 +1,15 @@
 // Thème de Papote : chargé AVANT la page pour éviter un "flash" de la mauvaise couleur.
-// Les choix (mode nuit, couleur, fond, taille du texte) sont gardés dans ce navigateur
+// Les choix (mode nuit, couleur, fond, taille du texte, bulles, police, espacement, animations) sont gardés dans ce navigateur
 // et, une fois connecté, dans ton compte (pour les retrouver sur ton téléphone aussi).
 (function () {
-  var DEFAULT = { theme: 'auto', accent: '#6d4aff', wallpaper: 'none', textSize: 'm' };
+  var DEFAULT = { theme: 'auto', accent: '#6d4aff', wallpaper: 'none', textSize: 'm', bubble: 'round', font: 'system', density: 'normal', motion: 'on' };
   var THEMES = ['auto', 'light', 'dark'];
   var WALLS = ['none', 'dots', 'grid', 'gradient', 'stars', 'hearts', 'waves', 'sunset', 'ocean', 'forest', 'candy', 'night'];
   var SIZES = ['s', 'm', 'l'];
+  var BUBBLES = ['round', 'soft', 'square'];
+  var FONTS = ['system', 'rounded', 'serif', 'mono'];
+  var DENSITIES = ['compact', 'normal', 'airy'];
+  var MOTIONS = ['on', 'off'];
   var KEY = 'papote_prefs';
   var mq = window.matchMedia('(prefers-color-scheme: dark)');
 
@@ -17,6 +21,10 @@
       accent: /^#[0-9a-fA-F]{6}$/.test(p.accent || '') ? p.accent.toLowerCase() : DEFAULT.accent,
       wallpaper: WALLS.indexOf(p.wallpaper) >= 0 ? p.wallpaper : DEFAULT.wallpaper,
       textSize: SIZES.indexOf(p.textSize) >= 0 ? p.textSize : DEFAULT.textSize,
+      bubble: BUBBLES.indexOf(p.bubble) >= 0 ? p.bubble : DEFAULT.bubble,
+      font: FONTS.indexOf(p.font) >= 0 ? p.font : DEFAULT.font,
+      density: DENSITIES.indexOf(p.density) >= 0 ? p.density : DEFAULT.density,
+      motion: MOTIONS.indexOf(p.motion) >= 0 ? p.motion : DEFAULT.motion,
     };
   }
 
@@ -48,6 +56,10 @@
     root.setAttribute('data-mode', dark ? 'dark' : 'light');
     root.setAttribute('data-wall', p.wallpaper);
     root.setAttribute('data-text', p.textSize);
+    root.setAttribute('data-bubble', p.bubble);
+    root.setAttribute('data-font', p.font);
+    root.setAttribute('data-density', p.density);
+    root.setAttribute('data-motion', p.motion);
     root.style.setProperty('--accent', p.accent);
     root.style.setProperty('--on-accent', onAccent(p.accent));
     var meta = document.querySelector('meta[name="theme-color"]');
