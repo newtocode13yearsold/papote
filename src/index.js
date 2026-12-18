@@ -113,6 +113,10 @@ class Refuse extends Error {
   constructor(code) { super(code); this.code = code; }
 }
 function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
+// Partage de son pendant un appel : seulement « en cours ou pas » et un nom court
+function soundInfo(data) {
+  return { on: !!data?.on, name: typeof data?.name === 'string' ? data.name.slice(0, 80) : '' };
+}
 // Pourquoi on signale un message
 const REPORT_REASONS = ['enfant', 'harcelement', 'intime', 'menace', 'haine', 'autre'];
 // La raison d'une décision de l'admin, dite à la personne sanctionnée
@@ -2685,7 +2689,8 @@ const OPS = {
   call(uid, { chatId, kind, data, callId }) {
     const c = this.chatRow(chatId);
     must(c && c.accepted && !c.is_group && this.isMember(chatId, uid), 'refused');
-    must(['ring', 'offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'accept', 'screen'].includes(kind), 'invalid');
+    must(['ring', 'offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'accept', 'screen', 'sound'].includes(kind), 'invalid');
+    if (kind === 'sound') data = soundInfo(data);
     must(typeof callId === 'string' && ID_RE.test(callId), 'invalid');
     const other = this.memberUids(chatId).find((u) => u !== uid);
     must(other && !this.isBlocked(uid, other), 'blocked');
@@ -2708,7 +2713,8 @@ const OPS = {
   gcall(uid, { chatId, kind, callId, to, data }, ws) {
     const c = this.chatRow(chatId);
     must(c && c.is_group && this.isMember(chatId, uid), 'refused');
-    must(['join', 'leave', 'decline', 'offer', 'answer', 'ice', 'screen', 'media'].includes(kind), 'invalid');
+    must(['join', 'leave', 'decline', 'offer', 'answer', 'ice', 'screen', 'media', 'sound'].includes(kind), 'invalid');
+    if (kind === 'sound') data = soundInfo(data);
     must(typeof callId === 'string' && ID_RE.test(callId), 'invalid');
     const att = ws.deserializeAttachment();
     const here = att.gcall?.chatId === chatId && att.gcall.callId === callId;

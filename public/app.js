@@ -4594,6 +4594,9 @@ function paintCall() {
     callScreen.hidden = true;
     callScreen.classList.remove('sharing', 'mini', 'group', 'waiting');
     $('sharePill').hidden = true;
+    $('soundPill').hidden = true;
+    $('soundMenu').hidden = true;
+    $('soundPills').replaceChildren();
     $('callGrid').replaceChildren();
     document.body.classList.remove('in-call');
     return;
@@ -4629,6 +4632,12 @@ function paintCall() {
   $('callShare').title = call.sharing ? 'Arrêter le partage d’écran' : 'Partager mon écran';
   $('callShare').setAttribute('aria-label', $('callShare').title);
   $('sharePill').hidden = !call.sharing;
+  $('callSound').hidden = !inCall;
+  $('callSound').setAttribute('aria-pressed', String(!!call.sound));
+  $('callSound').title = call.sound ? 'Arrêter le partage du son' : 'Partager un son';
+  $('callSound').setAttribute('aria-label', $('callSound').title);
+  if (!inCall || call.mini) $('soundMenu').hidden = true;
+  paintSound();
   paintScreenShare();
   paintTiles();
   $('callHang').title = call.state === 'incoming' ? (call.group ? 'Ignorer' : 'Refuser') : (call.group ? 'Quitter l’appel' : 'Raccrocher');
@@ -4747,12 +4756,24 @@ function makePeer(c, uid, servers, offerer) {
   if (c.group && !c.local.getVideoTracks().length) pc.addTransceiver('video', { direction: 'recvonly' });
   // Je partage déjà mon écran : le nouveau venu le reçoit aussi
   if (c.sharing && c.screenTrack) P.screenSender = pc.addTrack(c.screenTrack, c.screenStream);
+  // Pareil pour le son que je partage
+  if (c.sound?.track) P.soundSender = pc.addTrack(c.sound.track, c.sound.stream);
   pc.onicecandidate = (e) => { if (e.candidate && live()) signal(c, P, 'ice', e.candidate.toJSON()).catch(() => {}); };
   pc.ontrack = (e) => {
     if (!live()) return;
     const st = e.streams[0] || new MediaStream([e.track]);
-    // Le premier flux reçu = micro (+ caméra). Un autre flux ensuite = son écran partagé.
+    // Le premier flux reçu = micro (+ caméra). Un autre flux ensuite = son écran partagé
+    // (image) ou le son qu'il partage (musique, onglet…).
     if (e.streams[0] && P.mainStream && st.id !== P.mainStream) {
+      if (e.track.kind === 'audio') {
+        P.soundStream = st;
+        P.soundEl ||= new Audio();
+        P.soundEl.autoplay = true;
+        P.soundEl.muted = !!P.soundMuted;
+        if (P.soundEl.srcObject !== st) P.soundEl.srcObject = st;
+        playRemote(P.soundEl);
+        return;
+      }
       P.screen = st;
       paintScreenShare();
       return;
@@ -4828,6 +4849,7 @@ function closePeer(c, P) {
   clearTimeout(P.goneTimer);
   try { P.pc.close(); } catch {}
   if (P.video) P.video.srcObject = null;
+  if (P.soundEl) { P.soundEl.pause(); P.soundEl.srcObject = null; }
   P.tile?.remove();
   if (c.peers.get(P.uid) === P) c.peers.delete(P.uid);
 }
@@ -4859,6 +4881,7 @@ function sendMyState(c, P) {
   if (!c.group) return;
   if (c.camOff) signal(c, P, 'media', { cam: false }).catch(() => {});
   if (c.sharing) signal(c, P, 'screen', { on: true }).catch(() => {});
+  if (c.sound) signal(c, P, 'sound', { on: true, name: c.sound.name }).catch(() => {});
 }
 function showLocal() {
   const v = $('localVideo');
@@ -5057,6 +5080,7 @@ function endCall(reason = null, { silent = false } = {}) {
   for (const P of [...c.peers.values()]) closePeer(c, P);
   c.local?.getTracks().forEach((t) => t.stop());
   c.screenTrack?.stop();
+  stopSoundSource(c);
   $('screenVideo').srcObject = null;
   $('remoteVideo').srcObject = null;
   $('remoteAudio').srcObject = null;
@@ -5150,6 +5174,190 @@ function stopShare() {
   signalAll(c, 'screen', { on: false });
   paintCall();
 }
+
+// ---------- Partage de son pendant un appel ----------
+// Un fichier audio (musique, vocal…) ou le son d'un onglet / de l'ordi part comme une piste
+// audio en plus du micro. Comme pour l'écran : la première fois on renégocie, ensuite replaceTrack.
+// Le son d'un onglet : seulement Chrome / Edge sur ordinateur (les autres ne le donnent pas).
+const canShareTabSound = canShareScreen && !!navigator.userAgentData && !navigator.userAgentData.mobile;
+
+// Les bulles : « 🎵 ma musique · Pause · Arrêter » pour moi, « 🎵 Léa partage… · Couper » pour les autres
+function paintSound() {
+  const s = call?.sound;
+  $('soundPill').hidden = !s;
+  if (s) {
+    $('soundPillName').textContent = `🎵 ${s.name}`;
+    $('soundPillPause').hidden = s.kind !== 'file';
+    $('soundPillPause').textContent = s.el?.paused ? 'Reprendre' : 'Pause';
+  }
+  const box = $('soundPills');
+  const list = call ? [...call.peers.values()].filter((P) => P.soundOn) : [];
+  box.replaceChildren(...list.map((P) => {
+    const pill = mk('div', `share-pill sound${P.soundMuted ? ' off' : ''}`);
+    const label = mk('span', 'sound-name', `🎵 ${userName(P.uid)}${P.soundName ? ` : ${P.soundName}` : ' partage un son'}`);
+    const b = mk('button', '', P.soundMuted ? 'Écouter' : 'Couper');
+    b.type = 'button';
+    b.title = P.soundMuted ? 'Réécouter son son' : 'Ne plus entendre son son (pour toi seulement)';
+    b.onclick = () => {
+      P.soundMuted = !P.soundMuted;
+      if (P.soundEl) { P.soundEl.muted = P.soundMuted; if (!P.soundMuted) playRemote(P.soundEl); }
+      paintSound();
+    };
+    pill.append(label, b);
+    return pill;
+  }));
+}
+
+// Envoie la piste à tout le monde dans l'appel
+async function sendSound(c, track, stream, kind, name, extra = {}) {
+  let sent = 0;
+  for (const P of c.peers.values()) {
+    try {
+      if (P.soundSender) await P.soundSender.replaceTrack(track);
+      else P.soundSender = P.pc.addTrack(track, stream); // déclenche la renégociation
+      sent++;
+    } catch (err) {
+      console.warn('sound', err);
+    }
+  }
+  if (!sent || call !== c) return false;
+  c.sound = { kind, name, track, stream, ...extra };
+  signalAll(c, 'sound', { on: true, name });
+  paintCall();
+  return true;
+}
+
+// Ferme ce qui produit le son chez moi (fichier en lecture, capture de l'onglet)
+function stopSoundSource(c) {
+  const s = c?.sound;
+  if (!s) return;
+  c.sound = null;
+  s.track?.stop();
+  s.stream?.getTracks().forEach((t) => t.stop());
+  if (s.el) { s.el.pause(); s.el.removeAttribute('src'); s.el.load(); }
+  try { s.nodes?.forEach((n) => n.disconnect()); } catch {}
+  if (s.url) URL.revokeObjectURL(s.url);
+}
+
+function stopSound() {
+  const c = call;
+  if (!c?.sound) return;
+  stopSoundSource(c);
+  for (const P of c.peers.values()) P.soundSender?.replaceTrack(null).catch(() => {});
+  signalAll(c, 'sound', { on: false });
+  paintCall();
+}
+
+function soundReady(c) {
+  return c?.peers.size && !c.sound && (c.state === 'active' || c.state === 'reconnecting');
+}
+
+// Un fichier audio de l'appareil : je l'entends aussi (moins fort), les autres le reçoivent
+async function startSoundFile(file) {
+  const c = call;
+  if (!soundReady(c) || !file) return;
+  if (!file.type.startsWith('audio/') && !/\.(mp3|m4a|aac|wav|ogg|oga|opus|flac|weba|webm)$/i.test(file.name)) {
+    toast('Choisis un fichier audio (mp3, m4a, wav…).');
+    return;
+  }
+  const ctx = audio();
+  if (!ctx?.createMediaStreamDestination) { toast('Ce navigateur ne sait pas partager un son.'); return; }
+  const url = URL.createObjectURL(file);
+  const el = new Audio();
+  el.src = url;
+  let nodes;
+  let dest;
+  try {
+    const src = ctx.createMediaElementSource(el);
+    dest = ctx.createMediaStreamDestination();
+    const mine = ctx.createGain();
+    mine.gain.value = 0.5; // un peu moins fort chez moi, pour ne pas couvrir les voix
+    src.connect(dest);
+    src.connect(mine).connect(ctx.destination);
+    nodes = [src, mine];
+    await el.play();
+  } catch (err) {
+    console.warn('sound', err);
+    el.pause();
+    URL.revokeObjectURL(url);
+    toast('Impossible de lire ce fichier audio.');
+    return;
+  }
+  const track = dest.stream.getAudioTracks()[0];
+  const name = file.name.replace(/\.[a-z0-9]{2,5}$/i, '').slice(0, 80) || 'Fichier audio';
+  if (call !== c || c.sound || !(await sendSound(c, track, dest.stream, 'file', name, { el, nodes, url }))) {
+    el.pause();
+    nodes.forEach((n) => n.disconnect());
+    URL.revokeObjectURL(url);
+    if (call === c && !c.sound) toast('Impossible de partager le son.');
+    return;
+  }
+  el.addEventListener('ended', () => { if (call === c && c.sound?.el === el) stopSound(); });
+  el.addEventListener('pause', paintSound);
+  el.addEventListener('play', paintSound);
+}
+
+// Le son d'un onglet (YouTube, Spotify web…) ou de tout l'ordi
+async function startSoundTab() {
+  const c = call;
+  if (!soundReady(c)) return;
+  let stream;
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({
+      video: true, // obligatoire pour le navigateur, on ne garde que le son
+      audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false },
+      systemAudio: 'include',
+      selfBrowserSurface: 'exclude',
+    });
+  } catch (err) {
+    if (err?.name !== 'NotAllowedError' && err?.name !== 'AbortError') {
+      console.warn('sound', err);
+      toast('Impossible de partager le son.');
+    }
+    return;
+  }
+  const track = stream.getAudioTracks()[0];
+  stream.getVideoTracks().forEach((t) => t.stop());
+  if (!track) {
+    toast('Pas de son : coche « Partager l’audio » dans la fenêtre du navigateur.');
+    return;
+  }
+  if (call !== c || c.sound) { track.stop(); return; }
+  const audioOnly = new MediaStream([track]);
+  const name = (track.label && !/^(system|tab|screen)/i.test(track.label) ? track.label : 'Son de l’ordi').slice(0, 80);
+  if (!(await sendSound(c, track, audioOnly, 'tab', name))) {
+    track.stop();
+    if (call === c) toast('Impossible de partager le son.');
+    return;
+  }
+  // Bouton « Arrêter le partage » du navigateur
+  track.addEventListener('ended', () => { if (call === c && c.sound?.track === track) stopSound(); });
+}
+
+$('callSound').addEventListener('click', () => {
+  if (!call) return;
+  if (call.sound) { stopSound(); return; }
+  if (!canShareTabSound) { $('soundFile').click(); return; }
+  $('soundMenu').hidden = !$('soundMenu').hidden;
+});
+$('soundFromFile').addEventListener('click', () => { $('soundMenu').hidden = true; $('soundFile').click(); });
+$('soundFromTab').addEventListener('click', () => { $('soundMenu').hidden = true; startSoundTab(); });
+$('soundFile').addEventListener('change', (e) => {
+  const f = e.target.files?.[0];
+  e.target.value = '';
+  startSoundFile(f);
+});
+$('soundPillStop').addEventListener('click', stopSound);
+$('soundPillPause').addEventListener('click', () => {
+  const el = call?.sound?.el;
+  if (!el) return;
+  if (el.paused) el.play().catch(() => {});
+  else el.pause();
+});
+// Un clic ailleurs ferme le petit menu
+document.addEventListener('pointerdown', (e) => {
+  if (!$('soundMenu').hidden && !e.target.closest('#soundMenu, #callSound')) $('soundMenu').hidden = true;
+}, true);
 
 // ---------- Écrire pendant un appel ----------
 // L'appel se réduit en vignette au-dessus de la conversation ; un appui dessus le rouvre.
@@ -5257,6 +5465,19 @@ async function onCallSignal(ev) {
         P.sharing = !!data?.on;
         paintScreenShare();
         if (P.sharing) toast(`${userName(from)} partage son écran`);
+        break;
+      }
+      case 'sound': {
+        if (!P) return;
+        const was = P.soundOn;
+        P.soundOn = !!data?.on;
+        P.soundName = data?.name || '';
+        if (P.soundOn && !was) {
+          P.soundMuted = false;
+          if (P.soundEl) { P.soundEl.muted = false; playRemote(P.soundEl); }
+          toast(`🎵 ${userName(from)} partage un son`);
+        }
+        paintSound();
         break;
       }
       case 'media': {

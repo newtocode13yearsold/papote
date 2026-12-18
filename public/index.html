@@ -530,10 +530,23 @@
     <audio id="remoteAudio" autoplay></audio>
     <video id="screenVideo" autoplay playsinline muted title="Double-clic : plein écran"></video>
     <video id="localVideo" autoplay playsinline muted></video>
-    <div class="share-pill" id="sharePill" hidden>
-      <span>Tu partages ton écran</span>
-      <button type="button" id="sharePillStop">Arrêter</button>
+    <div class="call-pills">
+      <div class="share-pill" id="sharePill" hidden>
+        <span>Tu partages ton écran</span>
+        <button type="button" id="sharePillStop">Arrêter</button>
+      </div>
+      <div class="share-pill sound" id="soundPill" hidden>
+        <span class="sound-name" id="soundPillName"></span>
+        <button type="button" id="soundPillPause">Pause</button>
+        <button type="button" id="soundPillStop">Arrêter</button>
+      </div>
+      <div id="soundPills"></div>
     </div>
+    <div class="sound-menu" id="soundMenu" hidden>
+      <button type="button" id="soundFromFile">🎵 Un fichier audio</button>
+      <button type="button" id="soundFromTab">🔊 Le son d’un onglet ou de l’ordi</button>
+    </div>
+    <input type="file" id="soundFile" accept="audio/*" hidden>
     <div class="call-info">
       <span class="avatar big" id="callAvatar"></span>
       <strong id="callName"></strong>
@@ -548,6 +561,9 @@
       </button>
       <button type="button" class="call-btn" id="callShare" title="Partager mon écran" aria-label="Partager mon écran" aria-pressed="false" hidden>
         <svg viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4M12 13V7M9 10l3-3 3 3"/></svg>
+      </button>
+      <button type="button" class="call-btn" id="callSound" title="Partager un son" aria-label="Partager un son" aria-pressed="false" hidden>
+        <svg viewBox="0 0 24 24"><path d="M9 18V5l12-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="18" cy="16" r="3"/></svg>
       </button>
       <button type="button" class="call-btn" id="callChat" title="Écrire un message (l’appel continue)" aria-label="Écrire un message (l’appel continue)" hidden>
         <svg viewBox="0 0 24 24"><path d="M21 12a8 8 0 0 1-11.6 7.1L4 20.5l1.4-4.9A8 8 0 1 1 21 12z"/></svg>

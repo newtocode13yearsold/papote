@@ -967,16 +967,35 @@ body.in-call { overflow: hidden; }
 .call-screen.mini .call-bar { gap: 10px; }
 .call-screen.mini .call-btn { width: 44px; height: 44px; }
 .call-screen.mini .call-btn svg { width: 20px; height: 20px; }
-.call-screen.mini #callCam, .call-screen.mini #callShare { display: none; }
+.call-screen.mini #callCam, .call-screen.mini #callShare, .call-screen.mini #callSound { display: none; }
 
-.share-pill {
+/* Bulles « tu partages… » au-dessus des boutons (écran, son) */
+.call-pills {
   position: absolute; z-index: 3; left: 50%; transform: translateX(-50%); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 84px);
-  display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 999px;
+  display: flex; flex-direction: column; align-items: center; gap: 8px; max-width: calc(100% - 24px);
+}
+#soundPills { display: contents; }
+.call-screen.mini .call-pills, .call-screen.incoming .call-pills { display: none; }
+.share-pill {
+  display: flex; align-items: center; gap: 10px; padding: 6px 6px 6px 14px; border-radius: 999px; max-width: 100%;
   background: rgba(34, 197, 94, .9); color: #fff; font-size: 14px; font-weight: 600; box-shadow: 0 4px 14px rgba(0, 0, 0, .35); white-space: nowrap;
 }
 .share-pill[hidden] { display: none; }
 .share-pill button { border: 0; border-radius: 999px; padding: 6px 12px; background: #fff; color: #111; font: inherit; font-size: 13px; cursor: pointer; }
 .share-pill button:hover { background: #f1f1f1; }
+.share-pill.sound { background: rgba(124, 58, 237, .92); }
+.share-pill.sound.off { background: rgba(60, 60, 70, .9); }
+.share-pill .sound-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* Choix de la source du son */
+.sound-menu {
+  position: absolute; z-index: 4; left: 50%; transform: translateX(-50%); bottom: calc(max(24px, env(safe-area-inset-bottom)) + 84px);
+  display: flex; flex-direction: column; gap: 4px; padding: 6px; border-radius: 16px; background: rgba(20, 18, 32, .96); box-shadow: 0 8px 24px rgba(0, 0, 0, .5);
+}
+.sound-menu[hidden] { display: none; }
+.sound-menu button { border: 0; border-radius: 10px; padding: 10px 14px; background: none; color: #fff; font: inherit; font-size: 15px; text-align: left; cursor: pointer; white-space: nowrap; }
+.sound-menu button:hover { background: rgba(255, 255, 255, .12); }
+.call-screen.mini .sound-menu { display: none; }
+.call-screen:has(.sound-menu:not([hidden])) .call-pills { visibility: hidden; }
 
 /* ---------- Nouveautés : non lus, archives, brouillons ---------- */
 .dot.count { width: auto; height: 20px; min-width: 20px; padding: 0 6px; border-radius: 999px; color: var(--on-accent); font-size: 11px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
