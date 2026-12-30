@@ -436,19 +436,56 @@ h3.late { color: var(--rouge); }
 .around { display: flex; align-items: center; gap: 12px; padding: 7px 14px 7px 9px; border: 1px solid var(--trait); border-radius: 10px; background: none; font-weight: 600; font-size: 14.5px; }
 .around:hover { background: var(--pale); }
 .around .av { width: 30px; height: 30px; font-size: 12px; }
-/* L'agenda : une double page à lignes, un jour par colonne */
-.week { display: grid; grid-template-columns: repeat(7, minmax(121px, 1fr)); margin-top: 6px; border: 1px solid var(--bord); border-radius: 10px; overflow: auto hidden; scroll-snap-type: x proximity; scrollbar-width: thin; }
-.wday { --ligne: color-mix(in srgb, var(--trait) 65%, transparent); display: flex; flex-direction: column; gap: 6px; min-width: 0; min-height: 188px; padding: 0 7px 10px; scroll-snap-align: start; background: repeating-linear-gradient(transparent 0 31px, var(--ligne) 31px 32px) 0 44px; background-repeat: no-repeat; }
-.wday + .wday { border-left: 1px solid var(--trait); }
-.wday > header { display: flex; align-items: baseline; gap: 6px; height: 44px; padding: 9px 0 0 4px; margin-bottom: 2px; font-family: var(--titre); }
-.wday > header span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--gris); font-size: 14.5px; }
-.wday > header span::first-letter { text-transform: uppercase; }
-.wday > header strong { font-size: 21px; font-weight: 600; }
-.wday > header .ib { display: none; align-self: center; width: 26px; height: 26px; margin-right: -2px; }
-.wday:hover > header .ib, .wday:focus-within > header .ib { display: inline-grid; }
-.wday:hover > header strong, .wday:focus-within > header strong { display: none; }
-.wday.now > header { margin-inline: -7px; padding-inline: 11px 7px; background: var(--carton), var(--chemise); color: #fff; }
-.wday.now > header span { color: inherit; font-weight: 600; }
+/* Le calendrier : un planning mural de 12 mois, avec sa bande de carton en haut */
+.yearbox { container-type: inline-size; margin-top: 6px; border: 1px solid var(--bord); border-radius: 10px; overflow: hidden; }
+.yearbox > header { display: flex; align-items: center; gap: 4px; min-height: 46px; padding: 5px 8px 5px 16px; background: var(--carton), var(--chemise); color: #fff; }
+.yearbox > header strong { flex: 1; min-width: 0; font: 600 15px/1.25 var(--titre); }
+.yearbox > header strong::first-letter, .month h3::first-letter, .dpop h3::first-letter { text-transform: uppercase; }
+.yearbox > header .btn { color: #fff; border-color: rgb(255 255 255 / .5); }
+.yearbox > header .btn:hover { background: rgb(255 255 255 / .14); }
+.yearbox > header :focus-visible { outline-color: #fff; }
+/* Petit écran : un mois après l'autre, en glissant. Dès qu'il y a la place : les 12 mois ensemble (plus bas). */
+.year { display: grid; grid-auto-flow: column; grid-auto-columns: 274px; overflow: auto hidden; scroll-snap-type: x proximity; scrollbar-width: thin; }
+.month { min-width: 0; padding: 12px 12px 10px; scroll-snap-align: start; }
+.month + .month { border-left: 1px solid var(--trait); }
+.month h3 { margin: 0 0 5px 5px; color: var(--encre); }
+.dow, .days { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px 0; }
+.dow { padding-bottom: 3px; color: var(--gris); font-size: 12px; text-align: center; }
+.d { position: relative; height: 36px; padding: 0; border: 0; background: none; font-size: 14.5px; font-variant-numeric: tabular-nums; }
+button.d:not(.mine, .now):hover { background: rgb(127 145 138 / .25); border-radius: 6px; }
+button.d:is(.mine, .now):hover { filter: brightness(.93); }
+.d.we { background: var(--feuille-2); }
+.d.past { color: var(--gris); }
+.d.mine { background: var(--surligne); border-radius: 6px; color: var(--encre); font-weight: 600; }
+.d.team { font-weight: 600; }
+.d.team::after { content: ''; position: absolute; left: calc(50% - 2.5px); bottom: 3px; width: 5px; height: 5px; border-radius: 50%; background: var(--main); }
+.d.late { color: var(--rouge); }
+.d.late::after { background: var(--rouge); }
+.d.mine.late { color: var(--encre); box-shadow: inset 0 0 0 2px var(--rouge); }
+.d.now { background: var(--main); border-radius: 6px; color: var(--main-texte); font-weight: 700; }
+.d.now.team::after { background: currentColor; }
+.d.now.mine { background: var(--surligne); color: var(--encre); box-shadow: inset 0 0 0 2px var(--main); }
+.d:focus-visible { z-index: 1; outline-offset: 0; border-radius: 6px; }
+@container (min-width: 500px) {
+  .yearbox > header strong { font-size: 16.5px; }
+  .year { grid-auto-flow: row; grid-template-columns: repeat(3, 1fr); overflow: visible; padding: 6px; }
+  .month { padding: 9px 8px; }
+  .month + .month { border: 0; }
+  .d { height: 25px; font-size: 13px; }
+  .d.team::after { bottom: 1px; left: calc(50% - 2px); width: 4px; height: 4px; }
+}
+@container (min-width: 600px) { .year { grid-template-columns: repeat(4, 1fr); } }
+@container (min-width: 860px) { .year { grid-template-columns: repeat(6, 1fr); } }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 18px; padding: 8px 16px 9px; border-top: 1px solid var(--trait); color: var(--gris); font-size: 13px; }
+.legend span { display: flex; align-items: center; gap: 7px; }
+.legend .d { width: 17px; height: 17px; }
+.legend .d.team::after { inset: 5px; width: 7px; height: 7px; }
+.dpop { display: grid; gap: 7px; padding: 13px; width: 300px; max-width: 100%; }
+.pop.sheet .dpop { width: auto; }
+.dpop .btn { justify-self: start; margin-top: 3px; }
+.soon { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 230px), 1fr)); gap: 8px; }
+.wk small { display: block; }
+.wk.mine small { color: inherit; }
 .wk { display: flex; align-items: flex-start; gap: 7px; width: 100%; padding: 5px 7px 5px 5px; border: 1px solid var(--trait); border-radius: 6px; background: var(--feuille); text-align: left; font-size: 13.5px; line-height: 1.35; }
 .wk:hover { border-color: var(--bord); }
 .wk.mine { background: var(--surligne); border-color: transparent; }
@@ -571,7 +608,6 @@ textarea.note { width: 100%; height: calc(100% - 52px); min-height: 280px; paddi
   #pane { grid-area: 3 / 1 / 4 / -1; width: 100%; border: 0; z-index: 6; }
   #toasts { left: 50%; right: auto; top: calc(10px + env(safe-area-inset-top)); transform: translateX(-50%); justify-items: center; }
   #side .find kbd { display: none; }
-  .week { grid-template-columns: repeat(7, 172px); }
   .drawer li { margin-inline: calc((5 - var(--i)) * 4px); }
   .drawer span { left: calc(1% + var(--i) * 18%); padding-inline: 10px; font-size: 13.5px; }
   #side .ch { min-height: 42px; font-size: 16px; }
@@ -603,6 +639,6 @@ textarea.note { width: 100%; height: calc(100% - 52px); min-height: 280px; paddi
   .hbar > .ic, .who2 { display: none; }
   .hbar .plainbtn { flex: 1; }
 }
-@media (hover: none) { .tools { display: none; } .wday > header .ib { display: inline-grid; } }
+@media (hover: none) { .tools { display: none; } }
 @media (max-height: 800px) { .drawer li:nth-child(-n + 2) { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, ::before, ::after { transition: none !important; animation-duration: .01s !important; } .load::after { animation-duration: 2s !important; } }

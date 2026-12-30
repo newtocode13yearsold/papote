@@ -1,6 +1,6 @@
 // Les pages de Papote Pro : Aujourd'hui, Activité, Fils, Tâches, Plus tard, Fichiers, Équipe, et la note d'un canal.
 import { S, A, ask, did, chan, space, person, nameOf, avatar, canPost, chanLabel, chanName, dmOthers, rememberPeople, isBoss } from './etat.js';
-import { h, put, fill, icon, iconBtn, btn, hhmm, when, ago, dayName, dayStart, isoDay, toast, menu, field, dialog, confirmBox, localClock, fileSize, plain, plural, minToTime } from './outils.js';
+import { h, put, fill, icon, iconBtn, btn, hhmm, when, ago, dayName, dayStart, isoDay, toast, menu, pop, closePop, field, dialog, confirmBox, localClock, fileSize, plain, plural, minToTime } from './outils.js';
 import { renderMsg, fileCard, showImage, keyed } from './messages.js';
 import { flat } from './texte.js';
 
@@ -115,26 +115,83 @@ export function taskDialog({ task: t = null, title = '', channelId = null, msgId
 }
 
 // ---------- Aujourd'hui ----------
-// L'agenda : les 7 jours qui viennent, avec les tâches de toute l'équipe (les miennes surlignées), mes rappels et mes messages programmés
-function weekPage(s) {
+// Tout ce qui a une date dans l'espace, rangé par jour : les tâches de l'équipe, mes rappels et mes messages programmés
+function agenda(s) {
   const names = new Set(s.channels.map((c) => c.id));
-  const open = (S.tasks[s.id] || []).filter((t) => t.due && t.state !== 'done');
-  return h('div', { class: 'week', role: 'list', tabindex: '0', 'aria-label': 'Les 7 prochains jours' }, Array.from({ length: 7 }, (_, i) => {
-    const d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() + i);
-    const iso = isoDay(d);
-    const label = d.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' });
-    const here = (at) => isoDay(new Date(at)) === iso;
-    return h('div', { class: `wday ${i ? '' : 'now'}`, role: 'listitem', 'aria-label': label },
-      h('header', null, h('span', null, i ? d.toLocaleDateString('fr-FR', { weekday: 'long' }) : 'Aujourd’hui'), h('strong', null, String(d.getDate())), iconBtn('plus', `Ajouter une tâche pour ${i ? label : 'aujourd’hui'}`, () => A.taskDialog({ due: iso }))),
-      open.filter((t) => t.due === iso).sort((a, b) => (b.assignee === S.me.uid) - (a.assignee === S.me.uid) || b.priority - a.priority).map((t) => h('button', { type: 'button', class: `wk ${t.assignee === S.me.uid ? 'mine' : ''}`, title: `${t.title}${t.assignee ? ` (${nameOf(t.assignee)})` : ''}`, onclick: () => A.openTask(t.id) },
-        t.assignee ? avatar(t.assignee, 'xs') : icon('task'), h('span', null, t.title))),
-      S.reminders.filter((r) => !r.fired && r.spaceId === s.id && here(r.at)).map((r) => h('button', { type: 'button', class: 'wk mine', title: `Rappel : ${r.text}`, onclick: () => A.go({ view: 'later' }) }, icon('clock'), h('span', null, `${hhmm(r.at)} ${r.text}`))),
-      S.scheduled.filter((r) => names.has(r.channelId) && here(r.at)).map((r) => h('button', { type: 'button', class: 'wk mine', title: `Message programmé : ${r.text}`, onclick: () => A.go({ view: 'later' }) }, icon('send'), h('span', null, `${hhmm(r.at)} ${flat(r.text)}`))));
-  }));
+  const days = {};
+  const add = (iso, x) => (days[iso] ||= []).push(x);
+  const later = () => A.go({ view: 'later' });
+  for (const t of S.tasks[s.id] || []) if (t.due && t.state !== 'done') add(t.due, { mine: t.assignee === S.me.uid, late: isLate(t), at: 0, rank: t.priority, text: t.title, hint: `${t.title}${t.assignee ? ` (${nameOf(t.assignee)})` : ''}`, face: () => (t.assignee ? avatar(t.assignee, 'xs') : icon('task')), run: () => A.openTask(t.id) });
+  for (const r of S.reminders) if (!r.fired && r.spaceId === s.id) add(isoDay(new Date(r.at)), { mine: true, at: r.at, rank: 0, text: `${hhmm(r.at)} ${flat(r.text)}`, hint: `Rappel : ${flat(r.text)}`, face: () => icon('clock'), run: later });
+  for (const m of S.scheduled) if (names.has(m.channelId)) add(isoDay(new Date(m.at)), { mine: true, at: m.at, rank: 0, text: `${hhmm(m.at)} ${flat(m.text)}`, hint: `Message programmé : ${flat(m.text)}`, face: () => icon('send'), run: later });
+  for (const list of Object.values(days)) list.sort((a, b) => b.mine - a.mine || a.at - b.at || b.rank - a.rank);
+  return days;
+}
+const planned = (x, day = '') => h('button', { type: 'button', class: `wk ${x.mine ? 'mine' : ''}`, title: x.hint, onclick: () => { closePop(); x.run(); } }, x.face(), h('span', null, day ? h('small', null, day) : null, x.text));
+
+// Le calendrier : 12 mois d'un coup d'œil à partir du mois en cours. Jaune = pour moi, point = pour quelqu'un d'autre, rouge = en retard.
+// cal : { turn: combien de fois 12 mois plus loin, day: le jour où sont les flèches du clavier }
+const FULL_DAY = new Intl.DateTimeFormat('fr-FR', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+const MONTH = new Intl.DateTimeFormat('fr-FR', { month: 'long' });
+function yearPage(s, cal, redraw) {
+  const days = agenda(s), today = isoDay(), now = new Date();
+  const month = (i) => new Date(now.getFullYear(), now.getMonth() + cal.turn * 12 + i, 1);
+  const inside = (iso) => iso >= isoDay(month(0)) && iso < isoDay(month(12));
+  if (!inside(cal.day)) cal.day = inside(today) ? today : isoDay(month(0));
+  const long = (d) => `${MONTH.format(d)} ${d.getFullYear()}`;
+  const turn = (n) => { closePop(); cal.turn = n; cal.day = today; redraw(true); };
+
+  const cell = (d) => {
+    const iso = isoDay(d), list = days[iso] || [];
+    const cls = ['d', iso === today && 'now', iso < today && 'past', d.getDay() % 6 === 0 && 'we', list.some((x) => x.mine) && 'mine', list.some((x) => !x.mine) && 'team', list.some((x) => x.late) && 'late'].filter(Boolean).join(' ');
+    return h('button', { type: 'button', class: cls, 'data-d': iso, tabindex: iso === cal.day ? '0' : '-1', title: list.length ? list.slice(0, 5).map((x) => x.hint).join('\n') : null,
+      'aria-label': `${FULL_DAY.format(d)}${iso === today ? ', aujourd’hui' : ''}${list.length ? `, ${plural(list.length, 'chose prévue', 'choses prévues')}` : ''}` }, String(d.getDate()));
+  };
+  const sheet = (i) => {
+    const first = month(i), y = first.getFullYear(), m = first.getMonth();
+    const cells = Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, n) => cell(new Date(y, m, n + 1)));
+    cells[0].style.gridColumnStart = String((first.getDay() + 6) % 7 + 1); // la semaine commence le lundi
+    return h('div', { class: 'month', role: 'group', 'aria-label': long(first) }, h('h3', null, i && m ? MONTH.format(first) : long(first)),
+      h('div', { class: 'dow', 'aria-hidden': 'true' }, [...'LMMJVSD'].map((l) => h('span', null, l))), h('div', { class: 'days' }, cells));
+  };
+  // Un seul jour à la fois s'atteint avec la touche Tab ; les flèches font le reste
+  const pick = (b) => { grid.querySelectorAll('[tabindex="0"]').forEach((x) => { x.tabIndex = -1; }); b.tabIndex = 0; cal.day = b.dataset.d; };
+  const open = (e) => {
+    const b = e.target.closest('.d');
+    if (!b) return;
+    const iso = b.dataset.d, list = days[iso] || [], label = FULL_DAY.format(new Date(`${iso}T00:00:00`));
+    pick(b);
+    const p = pop(b, h('div', { class: 'dpop', role: 'dialog', 'aria-label': label }, h('h3', null, label), list.length ? list.map((x) => planned(x)) : h('p', { class: 'mute' }, 'Rien de prévu.'),
+      btn('Ajouter une tâche', () => { closePop(); A.taskDialog({ due: iso }); }, 'main small')));
+    if (p && !e.detail) p.querySelector('button').focus(); // ouvert au clavier : on continue dedans
+  };
+  // Au clavier : les flèches vont de jour en jour, Page haut et bas de mois en mois
+  const keys = (e) => {
+    const step = { ArrowLeft: [0, -1], ArrowRight: [0, 1], ArrowUp: [0, -7], ArrowDown: [0, 7], PageUp: [-1, 0], PageDown: [1, 0] }[e.key];
+    if (!step || !e.target.dataset.d || e.ctrlKey || e.altKey || e.metaKey) return;
+    e.preventDefault();
+    const [y, m, d] = e.target.dataset.d.split('-').map(Number);
+    const to = isoDay(new Date(y, m - 1 + step[0], step[0] ? Math.min(d, new Date(y, m + step[0], 0).getDate()) : d + step[1]));
+    const b = grid.querySelector(`[data-d="${to}"]`);
+    if (!b) return;
+    pick(b); b.focus();
+  };
+  const grid = h('div', { class: 'year', onclick: open, onkeydown: keys }, Array.from({ length: 12 }, (_, i) => sheet(i)));
+
+  const soon = Object.keys(days).filter((iso) => iso >= today).sort().flatMap((iso) => days[iso].map((x) => [iso, x]));
+  return [h('div', { class: 'yearbox' },
+    h('header', null, h('strong', null, `${long(month(0))} à ${long(month(11))}`), cal.turn ? h('button', { type: 'button', class: 'btn small', 'data-d': 'now', onclick: () => turn(0) }, 'Aujourd’hui') : null,
+      iconBtn('back', 'Les 12 mois d’avant', () => turn(cal.turn - 1), '', { 'data-d': 'prev' }), iconBtn('next', 'Les 12 mois d’après', () => turn(cal.turn + 1), '', { 'data-d': 'next' })),
+    grid,
+    h('p', { class: 'legend' }, h('span', null, h('i', { class: 'd mine' }), 'Pour toi'), h('span', null, h('i', { class: 'd team' }), 'Pour l’équipe'), h('span', null, h('i', { class: 'd late team' }), 'En retard'))),
+  h('h3', null, 'À venir'),
+  soon.length ? h('div', { class: 'soon' }, soon.slice(0, 6).map(([iso, x]) => planned(x, dayName(dayStart(iso), true)))) : h('p', { class: 'mute' }, 'Rien de prévu. Choisis un jour pour y mettre une tâche.'),
+  soon.length > 6 ? h('p', { class: 'mute' }, `Et ${plural(soon.length - 6, 'autre')} dans le calendrier.`) : null];
 }
 export function todayView(box) {
   const s = space();
-  function paint() {
+  const cal = { turn: 0, day: isoDay() };
+  function paint(turned) {
     const now = new Date();
     const hello = now.getHours() < 5 || now.getHours() >= 18 ? 'Bonsoir' : 'Bonjour';
     const mine = (S.tasks[s.id] || []).filter((t) => t.assignee === S.me.uid && t.state !== 'done').sort((a, b) => (a.due || '9') < (b.due || '9') ? -1 : 1);
@@ -152,14 +209,15 @@ export function todayView(box) {
       !S.tasks[s.id]?.length && ['task', 'Note ta première tâche', 'Avec une date et quelqu’un qui s’en occupe.', () => A.taskDialog({})],
       !S.me.title && ['user', 'Dis ce que tu fais dans l’équipe', 'Ton poste s’affiche à côté de ton nom.', () => A.profileDialog()],
     ].filter(Boolean);
-    const keep = [box.scrollTop, box.querySelector('.week')?.scrollLeft || 0]; // la page se redessine sans bouger
+    // La page se redessine sans bouger : même hauteur, même mois, même bouton choisi
+    const keep = [box.scrollTop, turned === true ? 0 : box.querySelector('.year')?.scrollLeft || 0, box.contains(document.activeElement) && document.activeElement.dataset.d];
     fill(box, h('div', { class: 'page today' },
       h('header', { class: 'hello' }, h('div', { class: 'grow' }, h('h1', null, `${hello} ${S.me.name.split(' ')[0]}`), h('p', null, now.toLocaleDateString('fr-FR', { weekday: 'long', day: 'numeric', month: 'long' }))),
         around.length ? h('button', { type: 'button', class: 'around', onclick: () => A.go({ view: 'people' }) }, h('span', { class: 'avs' }, around.slice(0, 5).map((u) => avatar(u, '', true))), h('span', null, around.length === 1 ? `${nameOf(around[0]).split(' ')[0]} est là` : `${around.length} en ligne`)) : null),
       S.invites.length ? h('section', null, h('h2', null, S.invites.length > 1 ? 'Invitations' : 'Invitation'), A.inviteCards()) : null,
       fired.length ? h('section', null, h('h2', null, 'Rappels'), fired.map(reminderRow)) : null,
       meets.length ? h('section', null, h('h2', null, 'Réunion en cours'), meets.map((c) => h('div', { class: 'line' }, h('span', { class: 'avs' }, S.huddles[c.id].members.map((m) => avatar(m.uid, 'xs'))), h('span', { class: 'grow' }, chanLabel(c)), S.huddles[c.id].members.some((m) => m.uid === S.me.uid) ? h('small', null, 'Tu y es') : btn('Rejoindre', () => A.joinHuddle(c.id), 'main small')))) : null,
-      h('section', null, h('h2', null, 'La semaine de l’équipe'), weekPage(live)),
+      h('section', null, h('h2', null, 'L’année de l’équipe'), yearPage(live, cal, paint)),
       h('div', { class: 'split' },
         h('section', null, h('h2', null, 'Mes tâches', mine.length ? h('small', null, String(mine.length)) : null),
           mine.length ? groups.filter(([, l]) => l.length).map(([label, l]) => [h('h3', { class: label === 'En retard' ? 'late' : '' }, label), l.map((t) => taskCard(t, true))])
@@ -170,11 +228,12 @@ export function todayView(box) {
             : h('p', { class: 'mute' }, 'Tu as tout lu.'))),
       steps.length ? h('section', null, h('h2', null, 'Pour bien démarrer'), h('div', { class: 'steps' }, steps.map(([ic, t, d, run]) => h('button', { type: 'button', onclick: run }, icon(ic), h('strong', null, t), h('small', null, d))))) : null));
     box.scrollTop = keep[0];
-    box.querySelector('.week').scrollLeft = keep[1];
+    box.querySelector('.year').scrollLeft = keep[1];
+    if (keep[2]) (box.querySelector(`[data-d="${keep[2]}"]`) || box.querySelector('.d[tabindex="0"]')).focus({ preventScroll: true });
   }
   paint();
-  loadTasks(s.id).then(paint);
-  return { paintTasks: paint, paintSide: paint };
+  loadTasks(s.id).then(() => paint());
+  return { paintTasks: () => paint(), paintSide: () => paint() };
 }
 
 // ---------- Activité ----------

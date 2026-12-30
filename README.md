@@ -79,7 +79,7 @@ Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne 
 - **Fils** de réponses, @mentions (`@canal`, `@ici`), réactions, sondages, fichiers, messages épinglés, gardés ou programmés.
 - **Tâches** : tableau « À faire / En cours / Fini », avec une personne, une date et une priorité. Un message peut devenir une tâche.
 - **Note partagée** dans chaque canal, **rappels**, recherche (Ctrl+K), page « Aujourd'hui »
-  avec l'agenda de l'équipe sur 7 jours.
+  avec le calendrier de l'équipe sur 12 mois.
 - **Réunions** audio, vidéo et partage d'écran, à 8 maximum.
 - **Statut**, pause des notifications, et pas de notification hors des horaires de travail (si on veut).
 - Commandes : `/tache`, `/rappel`, `/sondage`, `/reunion`, `/statut`, `/sujet`, `/inviter`.
