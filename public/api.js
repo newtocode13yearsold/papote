@@ -53,6 +53,7 @@ let ws = null;            // la WebSocket
 let wanted = false;       // on veut être connecté (connecté au compte)
 let ready = false;        // le serveur a envoyé l'état de départ
 let onEvent = null;       // qui reçoit les nouvelles (app.js)
+let wsPath = '/api/ws';   // Papote Pro utilise une autre adresse (pro/app.js)
 let nextId = 1;
 let retryDelay = 1000;
 let retryTimer = null;
@@ -65,7 +66,7 @@ function emit(ev) { try { onEvent?.(ev); } catch (err) { console.error(err); } }
 function open() {
   clearTimeout(retryTimer);
   if (!wanted || ws) return;
-  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/api/ws`);
+  const sock = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}${wsPath}`);
   ws = sock;
   sock.onopen = () => {
     clearInterval(pingTimer);
@@ -247,7 +248,8 @@ export const api = {
   },
 
   // Se connecter en direct. handler reçoit { t: 'ready' | 'chat' | 'msg' | ... }
-  connect(handler) {
+  connect(handler, path = '/api/ws') {
+    wsPath = path;
     onEvent = handler;
     wanted = true;
     open();

@@ -452,6 +452,7 @@ function renderReports() {
     const name = mk('div', 'adm-who-text');
     const line = mk('div', 'adm-who-line');
     line.append(mk('strong', '', it.author));
+    if (it.pro) line.append(mk('span', 'tag', 'Papote Pro'));
     if (it.banned) line.append(mk('span', 'tag bad', 'Banni'));
     if (it.limited) line.append(mk('span', 'tag warn', 'Demandes d’ami bloquées'));
     if (it.deletedAccount) line.append(mk('span', 'tag', 'Compte supprimé'));

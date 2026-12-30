@@ -1,6 +1,7 @@
 // Papote sur Cloudflare
 // - "public/" : le site (servi directement par Cloudflare, gratuit et illimité)
 // - src/index.js : le serveur (comptes, amis, messages en direct, photos)
+// - src/pro.js : le serveur de Papote Pro (la partie travail, à l'adresse /pro/)
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "papote",
@@ -13,6 +14,8 @@
     "bindings": [
       // Le "cerveau" : comptes, amis, groupes, messages, qui est en ligne
       { "name": "PAPOTE", "class_name": "Papote" },
+      // Papote Pro : profils pro, espaces de travail, canaux, tâches
+      { "name": "PRO", "class_name": "Pro" },
       // Les photos et fichiers : un coffre par conversation
       { "name": "BLOBS", "class_name": "BlobStore" }
     ]
@@ -31,7 +34,8 @@
   },
   // Les GIF : ajoute une clé GIPHY gratuite avec  npx wrangler secret put GIPHY_KEY
   "migrations": [
-    { "tag": "v1", "new_sqlite_classes": ["Papote", "BlobStore"] }
+    { "tag": "v1", "new_sqlite_classes": ["Papote", "BlobStore"] },
+    { "tag": "v2", "new_sqlite_classes": ["Pro"] }
   ],
   "observability": { "enabled": true }
 }

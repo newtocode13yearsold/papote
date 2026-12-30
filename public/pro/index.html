@@ -1,0 +1,67 @@
+<!doctype html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <title>Papote Pro : travailler en équipe</title>
+  <meta name="description" content="Papote Pro : des canaux, des fils, des tâches, des notes et des réunions pour ton équipe. Avec ton compte Papote.">
+  <meta name="theme-color" content="#0c2e2a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" type="image/png" href="icons/icon-192.png">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="Papote Pro">
+  <script src="theme.js"></script>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="boot"><div class="load" role="status" aria-label="Chargement"></div></div>
+
+  <!-- Connexion : le même compte que Papote -->
+  <main id="auth" hidden>
+    <div class="folder">
+      <div class="tabs" role="tablist">
+        <button type="button" role="tab" id="tabLogin" aria-selected="true">Se connecter</button>
+        <button type="button" role="tab" id="tabSignup" aria-selected="false">Créer un compte</button>
+      </div>
+      <div class="sheet">
+        <h1>Papote Pro</h1>
+        <p id="authIntro">Entre avec ton compte Papote : même email, même mot de passe.</p>
+        <form id="loginForm" class="form" novalidate>
+          <label class="field"><span>Email</span><input type="email" name="email" autocomplete="username" placeholder="toi@exemple.fr"></label>
+          <label class="field"><span>Mot de passe</span><input type="password" name="password" autocomplete="current-password"></label>
+          <button class="btn main" type="submit">Se connecter</button>
+          <a href="/" class="sublink">Mot de passe oublié ? Ça se passe dans Papote</a>
+        </form>
+        <form id="signupForm" class="form" hidden>
+          <label class="field"><span>Email</span><input type="email" name="email" required autocomplete="email" placeholder="toi@exemple.fr"></label>
+          <label class="field"><span>Pseudo</span><input type="text" name="username" required maxlength="20" autocomplete="nickname" autocapitalize="off" spellcheck="false" placeholder="camille_m"><small>3 à 20 caractères : lettres, chiffres, _ ou .</small></label>
+          <label class="field"><span>Mot de passe</span><input type="password" name="password" required minlength="6" autocomplete="new-password"><small>6 caractères minimum</small></label>
+          <label class="check"><input type="checkbox" name="rules" required><span>J’accepte <a href="/conditions" target="_blank">les conditions d’utilisation</a> de Papote.</span></label>
+          <button class="btn main" type="submit">Créer mon compte</button>
+          <p class="mute">Ce compte marche aussi dans Papote, pour discuter avec tes amis.</p>
+        </form>
+        <p id="authMsg" class="fail" role="alert"></p>
+      </div>
+      <nav class="legal" aria-label="Pages légales"><a href="/">Papote (amis)</a><a href="/conditions" target="_blank">Conditions</a><a href="/confidentialite" target="_blank">Confidentialité</a><a href="/mentions-legales" target="_blank">Mentions légales</a><a href="/contact" target="_blank">Contact</a></nav>
+    </div>
+  </main>
+
+  <!-- Première fois : compléter son profil, puis créer ou rejoindre un espace -->
+  <main id="welcome" hidden></main>
+
+  <!-- L'application -->
+  <div id="app" hidden>
+    <div id="offline" role="status" hidden>Connexion perdue. On réessaie…</div>
+    <div id="huddle" hidden></div>
+    <nav id="rail" aria-label="Espaces de travail"></nav>
+    <aside id="side" aria-label="Canaux"></aside>
+    <main id="view" tabindex="-1"></main>
+    <aside id="pane" aria-label="Détails" hidden></aside>
+  </div>
+  <div id="toasts" aria-live="polite"></div>
+  <noscript>Papote Pro a besoin de JavaScript.</noscript>
+  <script type="module" src="app.js"></script>
+</body>
+</html>

@@ -5,12 +5,18 @@
 // - Papote (Durable Object) = le cerveau : comptes, amis, groupes, messages, qui est en ligne.
 //   Tout le monde y est connecté en direct par une WebSocket (une connexion qui reste ouverte).
 // - BlobStore (Durable Object) = les photos et fichiers, un coffre par conversation.
+// - Papote Pro (la partie travail, /pro/) a son propre cerveau dans pro.js : même compte, messages à part.
 import { DurableObject } from 'cloudflare:workers';
+import {
+  MIN, HOUR, DAY, ID_RE, MAX_UPLOAD, IMAGE_TYPES,
+  enc, b64url, unb64url, randomId, cut, Refuse, must, pushSubOk, newVapid, readVapid, sendPush,
+} from './outils.js';
+import { proRoute } from './pro.js';
+export { Pro } from './pro.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const KEY_RE = /^[0-9a-f]{64}$/;          // le mot de passe, déjà "haché" par le navigateur
-const ID_RE = /^[A-Za-z0-9]{16,40}$/;     // ids des messages, photos, sessions
 const CHAT_RE = /^([A-Za-z0-9]{20}_[A-Za-z0-9]{20}|g_[A-Za-z0-9]{20})$/;
 const GROUP_MAX = 20;
 // Un compte signalé par ce nombre de personnes différentes ne peut plus envoyer de demandes d'ami,
@@ -19,13 +25,9 @@ const LIMIT_REPORTERS = 2;
 // Les comptes qui ont accepté les règles avant cette date doivent accepter les nouvelles conditions
 const RULES_SINCE = Date.UTC(2026, 11, 15, 19);
 const GCALL_MAX = 8; // appels de groupe : chacun envoie son image à chacun, au-delà ça rame
-const MAX_UPLOAD = 15 * 1024 * 1024;     // 15 Mo par fichier
 const CHUNK = 1024 * 1024;               // les fichiers sont rangés en morceaux de 1 Mo
 const PAGE = 50;                          // messages chargés à la fois
 const AVATAR_MAX = 300 * 1024;            // photo de profil : 300 Ko max
-const MIN = 60 * 1000;
-const HOUR = 60 * MIN;
-const DAY = 24 * HOUR;
 const SESSION_DAYS = 60;
 // Combien de temps on garde les choses (écrit aussi dans public/confidentialite.html : change les deux !)
 const KEEP_ONCE = 7 * DAY;          // photo à voir une fois, après avoir été vue par tous
@@ -45,7 +47,6 @@ const BUBBLES = ['round', 'soft', 'square'];
 const FONTS = ['system', 'rounded', 'serif', 'mono'];
 const DENSITIES = ['compact', 'normal', 'airy'];
 const MOTIONS = ['on', 'off'];
-const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
 // Types que le navigateur peut afficher directement ; tout le reste est téléchargé
 const INLINE_TYPES = new Set([
   ...IMAGE_TYPES, 'video/mp4', 'video/webm', 'video/quicktime', 'video/ogg',
@@ -53,25 +54,6 @@ const INLINE_TYPES = new Set([
 ]);
 
 // ---------- Petits outils ----------
-const enc = new TextEncoder();
-
-function b64url(bytes) {
-  let s = '';
-  for (const b of new Uint8Array(bytes)) s += String.fromCharCode(b);
-  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
-}
-function unb64url(str) {
-  const s = atob(str.replace(/-/g, '+').replace(/_/g, '/'));
-  const out = new Uint8Array(s.length);
-  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
-  return out;
-}
-function randomId(n = 20) {
-  const A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
-  let s = '';
-  for (const x of crypto.getRandomValues(new Uint8Array(n))) s += A[x % 62];
-  return s;
-}
 async function hmacKey(secret) {
   return crypto.subtle.importKey('raw', enc.encode(secret), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign', 'verify']);
 }
@@ -83,15 +65,6 @@ function sameString(a, b) {
   let diff = 0;
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
   return diff === 0;
-}
-function cut(text, n) {
-  return text.length > n ? text.slice(0, n) + '…' : text;
-}
-function concat(...parts) {
-  const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
-  let i = 0;
-  for (const p of parts) { out.set(p, i); i += p.length; }
-  return out;
 }
 async function sha256(text) {
   return b64url(await crypto.subtle.digest('SHA-256', enc.encode(text)));
@@ -108,11 +81,6 @@ function fileLabel(kind, type, name) {
 // Les jeux ont été retirés : on garde juste leur nom pour les anciens messages.
 const GAME_LABELS = { dice: '🎲 Lancer de dé', coin: '🪙 Pile ou face', ball: '🎱 Boule magique', ttt: '❌⭕ Morpion', rps: '✊ Pierre-feuille-ciseaux' };
 
-// Une action refusée (on renvoie le code au navigateur, qui affiche un message)
-class Refuse extends Error {
-  constructor(code) { super(code); this.code = code; }
-}
-function must(ok, code = 'refused') { if (!ok) throw new Refuse(code); }
 // Partage de son pendant un appel : seulement « en cours ou pas » et un nom court
 function soundInfo(data) {
   return { on: !!data?.on, name: typeof data?.name === 'string' ? data.name.slice(0, 80) : '' };
@@ -131,37 +99,6 @@ const URGENT_REASONS = ['enfant', 'menace', 'auto-enfant', 'auto-detresse', 'aut
 // IMPORTANT : le serveur n'analyse JAMAIS le texte des messages privés et n'en envoie jamais à l'admin
 // tout seul (secret des correspondances). Les messages dangereux sont repérés sur l'appareil de la
 // personne qui les reçoit (public/safety.js), et c'est elle qui choisit de signaler ou non.
-
-// ---------- Notifications "Web Push" (même quand Papote est fermé) ----------
-// Le message est chiffré pour le téléphone/ordi qui le reçoit (RFC 8291), puis envoyé au
-// service de notifications du navigateur (Google, Mozilla, Apple, Microsoft).
-const PUSH_HOSTS = /^https:\/\/(fcm\.googleapis\.com|android\.googleapis\.com|updates\.push\.services\.mozilla\.com|push\.services\.mozilla\.com|[a-z0-9.-]+\.push\.apple\.com|[a-z0-9.-]+\.notify\.windows\.com)\//;
-
-async function hkdf(salt, ikm, info, len) {
-  const k = await crypto.subtle.importKey('raw', ikm, 'HKDF', false, ['deriveBits']);
-  return new Uint8Array(await crypto.subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt, info }, k, len * 8));
-}
-
-async function encryptPush(p256dh, authSecret, text) {
-  const uaPub = unb64url(p256dh);
-  const auth = unb64url(authSecret);
-  const uaKey = await crypto.subtle.importKey('raw', uaPub, { name: 'ECDH', namedCurve: 'P-256' }, false, []);
-  const local = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
-  const asPub = new Uint8Array(await crypto.subtle.exportKey('raw', local.publicKey));
-  const shared = new Uint8Array(await crypto.subtle.deriveBits({ name: 'ECDH', public: uaKey }, local.privateKey, 256));
-  const ikm = await hkdf(auth, shared, concat(enc.encode('WebPush: info\0'), uaPub, asPub), 32);
-  const salt = crypto.getRandomValues(new Uint8Array(16));
-  const cek = await hkdf(salt, ikm, enc.encode('Content-Encoding: aes128gcm\0'), 16);
-  const nonce = await hkdf(salt, ikm, enc.encode('Content-Encoding: nonce\0'), 12);
-  const key = await crypto.subtle.importKey('raw', cek, 'AES-GCM', false, ['encrypt']);
-  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, concat(enc.encode(text), new Uint8Array([2]))));
-  const head = new Uint8Array(21 + asPub.length);
-  head.set(salt, 0);
-  new DataView(head.buffer).setUint32(16, 4096);
-  head[20] = asPub.length;
-  head.set(asPub, 21);
-  return concat(head, data);
-}
 
 // =====================================================================
 // Papote : le cerveau
@@ -382,19 +319,10 @@ export class Papote extends DurableObject {
   async loadVapid() {
     let row = this.one(`SELECT value FROM meta WHERE key = 'vapid'`);
     if (!row) {
-      const kp = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify']);
-      const value = JSON.stringify({
-        priv: await crypto.subtle.exportKey('jwk', kp.privateKey),
-        pub: b64url(await crypto.subtle.exportKey('raw', kp.publicKey)),
-      });
-      this.sql.exec(`INSERT OR IGNORE INTO meta (key, value) VALUES ('vapid', ?)`, value);
-      row = this.one(`SELECT value FROM meta WHERE key = 'vapid'`);
+      row = { value: await newVapid() };
+      this.sql.exec(`INSERT INTO meta (key, value) VALUES ('vapid', ?)`, row.value);
     }
-    const v = JSON.parse(row.value);
-    this.vapid = {
-      pub: v.pub,
-      priv: await crypto.subtle.importKey('jwk', v.priv, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign']),
-    };
+    this.vapid = await readVapid(row.value);
     this.origin = this.one(`SELECT value FROM meta WHERE key = 'origin'`)?.value || null;
   }
 
@@ -402,15 +330,6 @@ export class Papote extends DurableObject {
     if (!origin || origin === this.origin) return;
     this.origin = origin;
     this.sql.exec(`INSERT OR REPLACE INTO meta (key, value) VALUES ('origin', ?)`, origin);
-  }
-
-  async vapidHeader(endpoint) {
-    const aud = new URL(endpoint).origin;
-    const sub = this.env.MAIL_FROM ? `mailto:${this.env.MAIL_FROM}` : (this.origin || 'https://papote.workers.dev');
-    const head = b64url(enc.encode(JSON.stringify({ typ: 'JWT', alg: 'ES256' })));
-    const body = b64url(enc.encode(JSON.stringify({ aud, exp: Math.floor(Date.now() / 1000) + 12 * 3600, sub })));
-    const sig = await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, this.vapid.priv, enc.encode(`${head}.${body}`));
-    return `vapid t=${head}.${body}.${b64url(sig)}, k=${this.vapid.pub}`;
   }
 
   // Prévient par notification push ceux qui n'ont pas Papote sous les yeux
@@ -425,21 +344,8 @@ export class Papote extends DurableObject {
     for (const s of subs) this.sendPush(s, data).catch((err) => console.error('push', err));
   }
   async sendPush(s, data) {
-    const body = await encryptPush(s.p256dh, s.auth, JSON.stringify(data));
-    const r = await fetch(s.endpoint, {
-      method: 'POST',
-      headers: {
-        TTL: '86400',
-        Urgency: 'high',
-        'Content-Encoding': 'aes128gcm',
-        'Content-Type': 'application/octet-stream',
-        Authorization: await this.vapidHeader(s.endpoint),
-      },
-      body,
-    });
-    // L'appareil ne veut plus de notifications (désinstallé, autorisation retirée...)
-    if (r.status === 404 || r.status === 410) this.sql.exec('DELETE FROM push_subs WHERE endpoint = ?', s.endpoint);
-    else if (!r.ok) console.warn('push refusé', r.status, await r.text().catch(() => ''));
+    const contact = this.env.MAIL_FROM ? `mailto:${this.env.MAIL_FROM}` : (this.origin || 'https://papote.workers.dev');
+    if (!(await sendPush(this.vapid, contact, s, data))) this.sql.exec('DELETE FROM push_subs WHERE endpoint = ?', s.endpoint);
   }
   hasVisibleTab(uid) {
     return this.ctx.getWebSockets(uid).some((ws) => ws.readyState === 1 && !ws.deserializeAttachment()?.hidden);
@@ -449,6 +355,39 @@ export class Papote extends DurableObject {
   // Avec un nom de domaine sur Cloudflare (MAIL_FROM rempli), le lien part par email.
   // Sinon, c'est l'admin de Papote qui crée le lien (Personnaliser → Mot de passe d'un ami)
   // et qui l'envoie à son ami.
+  // ---------- Papote Pro (pro.js) : même compte, mais son cerveau et ses messages sont à part ----------
+  pro() { return this.env.PRO.getByName('main'); }
+  // Prévenir Pro sans l'attendre (déconnexion, nouvelle photo…)
+  tellPro(method, ...args) { this.pro()[method](...args).catch((err) => console.error('pro', method, err)); }
+  // Qui se connecte à Pro ? (la session est déjà vérifiée)
+  proIdentity(uid) {
+    const u = this.one('SELECT username, avatar, rules_at FROM users WHERE uid = ? AND banned_at IS NULL', uid);
+    return u ? { username: u.username, avatar: u.avatar, rulesOk: u.rules_at >= RULES_SINCE } : null;
+  }
+  // Mes amis (demande acceptée, personne n'a bloqué l'autre) : pour les inviter dans un espace de travail
+  proFriends(uid) {
+    return this.all(
+      `SELECT c.id AS chatId, u.uid, u.username, u.avatar FROM members a
+       JOIN chats c ON c.id = a.chat_id AND c.is_group = 0 AND c.accepted = 1
+       JOIN members b ON b.chat_id = c.id AND b.uid != a.uid
+       JOIN users u ON u.uid = b.uid AND u.banned_at IS NULL
+       WHERE a.uid = ? AND NOT EXISTS (SELECT 1 FROM blocks x WHERE (x.uid = a.uid AND x.other = b.uid) OR (x.uid = b.uid AND x.other = a.uid))
+       ORDER BY u.username_lower`, uid,
+    );
+  }
+  // L'invitation arrive chez l'ami comme un message normal, dans notre conversation
+  proInvite(uid, chatId, text) {
+    try { OPS.send.call(this, uid, { chatId, mid: randomId(20), text }); return { ok: true }; } catch (err) {
+      if (err instanceof Refuse) return { error: err.code };
+      throw err;
+    }
+  }
+  proAcceptRules(uid) { this.sql.exec('UPDATE users SET rules_at = ? WHERE uid = ?', Date.now(), uid); }
+  // Un message de Papote Pro signalé : il arrive dans le même tableau de bord admin
+  proReport({ reporter, msgId, channelId, author, reason, note, snapshot, context }) {
+    return this.fileReport({ msgId, uid: reporter, chatId: `pro_${channelId}`, author, reason, note, snapshot, context });
+  }
+
   adminEmails() {
     return String(this.env.ADMIN_EMAILS || '').split(',').map((e) => e.trim().toLowerCase()).filter(Boolean);
   }
@@ -619,6 +558,7 @@ export class Papote extends DurableObject {
     for (const ws of this.ctx.getWebSockets(uid)) {
       if (ws.deserializeAttachment()?.sid !== sid) { try { ws.close(4001, 'logged-out'); } catch {} }
     }
+    this.tellPro('signOut', { uid, keepSid: sid });
     return { email: newEmail };
   }
   adminUids() {
@@ -656,6 +596,29 @@ export class Papote extends DurableObject {
       return { id: m.id, who: m.username || '?', text: t.slice(0, 500), at: m.at, media: !!m.blob_id };
     });
   }
+  // Ranger un signalement et prévenir l'admin (pour Papote et pour Papote Pro)
+  fileReport({ msgId, uid, chatId, author, reason, note, snapshot, context }) {
+    const wasLimited = this.isLimited(author);
+    const again = !!this.one('SELECT 1 AS x FROM reports WHERE msg_id = ? AND reporter = ? AND done = 0', msgId, uid);
+    this.sql.exec(
+      `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      msgId, uid, chatId, author, reason, String(note || '').trim().slice(0, 300), snapshot.trim().slice(0, 1000), Date.now(),
+      this.one('SELECT username FROM users WHERE uid = ?', author)?.username || '?',
+      JSON.stringify(context),
+    );
+    this.sendReportCount();
+    // L'admin est prévenu sur son téléphone (sans le texte du message ni les pseudos)
+    this.notify(this.adminUids().filter((a) => a !== uid), {
+      title: URGENT_REASONS.includes(reason) ? '🚨 Signalement grave' : '🚩 Nouveau signalement',
+      body: 'Ouvre le tableau de bord admin.', tag: 'reports',
+    });
+    if (!again) this.addNotice(uid, 'ack', `Ton signalement est bien reçu (raison : ${DECISIONS[reason]}). Une vraie personne va le lire, et tu auras la réponse ici.`);
+    if (!wasLimited && this.isLimited(author)) {
+      this.addNotice(author, 'sanction', 'Plusieurs personnes ont signalé tes messages. En attendant que l’admin vérifie (30 jours maximum), tu ne peux plus envoyer de demandes d’ami. C’est automatique ; tu peux encore écrire à tes amis.');
+    }
+    return { admins: this.adminNames().length > 0 };
+  }
   // Garder la photo ou le fichier d'un message comme preuve pendant 1 an (caché, même pour l'admin)
   keepEvidence(r, reportId = r.id) {
     if (r.blob_id) this.sql.exec('INSERT OR IGNORE INTO evidence (blob_id, chat_id, msg_id, at, report_id) VALUES (?, ?, ?, ?, ?)', r.blob_id, r.chat_id, r.id, Date.now(), reportId);
@@ -686,6 +649,7 @@ export class Papote extends DurableObject {
     this.sendAll({ t: 'personGone', uid });
     const store = (name) => this.env.BLOBS.getByName(name);
     await Promise.all([
+      this.pro().forget(uid), // son profil et ses messages dans Papote Pro
       store('avatars').del(uid),
       ...walls.map((chatId) => store('walls').del(`${uid}_${chatId}`)),
       ...stickers.map((id) => store('stickers').del(id)),
@@ -777,6 +741,7 @@ export class Papote extends DurableObject {
     this.sql.exec('DELETE FROM sessions WHERE uid = ?', u.uid);
     this.sql.exec('DELETE FROM push_subs WHERE uid = ?', u.uid);
     for (const ws of this.ctx.getWebSockets(u.uid)) { try { ws.close(4001, 'logged-out'); } catch {} }
+    this.tellPro('signOut', { uid: u.uid });
     return { uid: u.uid, username: u.username, ...(await this.newSession(u.uid)) };
   }
 
@@ -785,6 +750,7 @@ export class Papote extends DurableObject {
     const ver = randomId(8);
     this.sql.exec('UPDATE users SET avatar = ? WHERE uid = ?', ver, uid);
     this.sendPerson(uid);
+    this.tellPro('setAvatar', uid, ver);
     return { avatar: ver };
   }
   // Photo ou humeur changée : seuls ceux qui me connaissent déjà sont prévenus
@@ -1295,6 +1261,7 @@ export class Papote extends DurableObject {
         try { ws.close(4001, 'logged-out'); } catch {}
       }
     }
+    this.tellPro('signOut', { sid });
     return { ok: true };
   }
 
@@ -1804,9 +1771,7 @@ const OPS = {
 
   // Recevoir les notifications sur cet appareil (même Papote fermé)
   pushSub(uid, { endpoint, p256dh, auth }, ws) {
-    must(typeof endpoint === 'string' && endpoint.length < 1000 && PUSH_HOSTS.test(endpoint), 'invalid');
-    must(typeof p256dh === 'string' && /^[A-Za-z0-9_-]{80,100}$/.test(p256dh), 'invalid');
-    must(typeof auth === 'string' && /^[A-Za-z0-9_-]{16,30}$/.test(auth), 'invalid');
+    must(pushSubOk({ endpoint, p256dh, auth }), 'invalid');
     const sid = ws.deserializeAttachment().sid;
     this.sql.exec(
       'INSERT OR REPLACE INTO push_subs (endpoint, uid, sid, p256dh, auth, created_at) VALUES (?, ?, ?, ?, ?, ?)',
@@ -1825,6 +1790,7 @@ const OPS = {
   removeAvatar(uid) {
     this.sql.exec('UPDATE users SET avatar = NULL WHERE uid = ?', uid);
     this.sendPerson(uid);
+    this.tellPro('setAvatar', uid, null);
   },
 
   // Épingler une conversation en haut de la liste (seulement pour moi)
@@ -1899,8 +1865,6 @@ const OPS = {
     must(r && !r.deleted, 'not-found');
     must(r.from_uid !== uid);
     must(this.hit(`report:${uid}`, 30, HOUR), 'too-many');
-    const wasLimited = this.isLimited(r.from_uid);
-    const again = !!this.one('SELECT 1 AS x FROM reports WHERE msg_id = ? AND reporter = ? AND done = 0', r.id, uid);
     // Ce que l'admin verra : le texte, mais jamais la photo ou le fichier lui-même
     let snap = r.text || '';
     this.keepEvidence(r);
@@ -1909,24 +1873,7 @@ const OPS = {
     else if (r.gif) snap = `[GIF] ${snap}`;
     else if (r.sticker) snap = `[Sticker] ${snap}`;
     else if (r.poll) snap = `[Sondage] ${snap}`;
-    this.sql.exec(
-      `INSERT OR REPLACE INTO reports (msg_id, reporter, chat_id, author, reason, note, snapshot, at, done, author_name, context)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
-      r.id, uid, chatId, r.from_uid, reason, String(note || '').trim().slice(0, 300), snap.trim().slice(0, 1000), Date.now(),
-      this.one('SELECT username FROM users WHERE uid = ?', r.from_uid)?.username || '?',
-      JSON.stringify(this.reportContext(chatId, r.seq, uid)),
-    );
-    this.sendReportCount();
-    // L'admin est prévenu sur son téléphone (sans le texte du message ni les pseudos)
-    this.notify(this.adminUids().filter((a) => a !== uid), {
-      title: URGENT_REASONS.includes(reason) ? '🚨 Signalement grave' : '🚩 Nouveau signalement',
-      body: 'Ouvre le tableau de bord admin.', tag: 'reports',
-    });
-    if (!again) this.addNotice(uid, 'ack', `Ton signalement est bien reçu (raison : ${DECISIONS[reason]}). Une vraie personne va le lire, et tu auras la réponse ici.`);
-    if (!wasLimited && this.isLimited(r.from_uid)) {
-      this.addNotice(r.from_uid, 'sanction', 'Plusieurs personnes ont signalé tes messages. En attendant que l’admin vérifie (30 jours maximum), tu ne peux plus envoyer de demandes d’ami. C’est automatique ; tu peux encore écrire à tes amis.');
-    }
-    return { admins: this.adminNames().length > 0 };
+    return this.fileReport({ msgId: r.id, uid, chatId, author: r.from_uid, reason, note, snapshot: snap, context: this.reportContext(chatId, r.seq, uid) });
   },
 
   // J'accepte les règles de Papote (comptes créés avant les règles)
@@ -1955,6 +1902,7 @@ const OPS = {
           msgId: r.msg_id, author: r.author_label || '?', authorUid: r.author_exists ? r.author : null,
           deletedAccount: !r.author_exists, banned: !!r.author_banned, limited: !!r.author_exists && this.isLimited(r.author), kept: r.kept > 0, canDrop: this.hiddenEvidence(r.msg_id).length > 0, context: [],
           text: r.snapshot, gone: r.gone !== 0, at: r.at, reasons: [], notes: [], by: [],
+          pro: r.chat_id.startsWith('pro_'), // un message de Papote Pro
         };
         byMsg.set(r.msg_id, it);
         // Pour relire la conversation maintenant (et voir les 10 messages écrits APRÈS)
@@ -1984,22 +1932,35 @@ const OPS = {
     }
     // Les alertes graves d'abord, puis les plus récents en haut
     const urgent = (it) => (it.reasons.some((x) => URGENT_REASONS.includes(x)) ? 1 : 0);
-    return [...byMsg.values()].sort((a, b) => urgent(b) - urgent(a) || b.at - a.at);
+    const list = [...byMsg.values()].sort((a, b) => urgent(b) - urgent(a) || b.at - a.at);
+    // Messages de Papote Pro : c'est Pro qui sait s'ils existent encore et si un fichier est gardé
+    const pro = list.filter((it) => it.pro);
+    if (!pro.length) return list;
+    return this.pro().reportState(pro.map((it) => it.msgId)).then((st) => { for (const it of pro) Object.assign(it, st[it.msgId]); return list; });
   },
 
   // L'admin : supprimer le message signalé pour tout le monde, ou classer le signalement
-  adminModerate(uid, { msgId, action, note }) {
+  async adminModerate(uid, { msgId, action, note }) {
     must(this.isAdmin(uid));
     must(action === 'delete' || action === 'ignore', 'invalid');
     msgId = String(msgId);
-    must(this.one('SELECT 1 AS x FROM reports WHERE msg_id = ? AND done = 0', msgId), 'not-found');
-    const r = this.one('SELECT * FROM messages WHERE id = ?', msgId);
-    const there = !!r && !r.deleted;
+    const rep = this.one('SELECT chat_id, author FROM reports WHERE msg_id = ? AND done = 0', msgId);
+    must(rep, 'not-found');
+    const pro = rep.chat_id.startsWith('pro_');
+    let r, there;
+    if (pro) { // message de Papote Pro : c'est Pro qui l'efface
+      const done = action === 'delete' ? await this.pro().adminWipe(msgId) : null;
+      there = action === 'delete' ? !!done : !(await this.pro().reportState([msgId]))[msgId].gone;
+      r = { from_uid: rep.author, at: done?.at };
+    } else {
+      r = this.one('SELECT * FROM messages WHERE id = ?', msgId);
+      there = !!r && !r.deleted;
+    }
     if (action === 'delete' && there) {
       const when = new Date(r.at).toLocaleDateString('fr-FR', { timeZone: 'Europe/Paris', day: 'numeric', month: 'long' });
       note = String(note || '').trim().slice(0, 300).replace(/\.+$/, '');
-      this.addNotice(r.from_uid, 'sanction', `L’admin a supprimé ton message du ${when} après un signalement. Raison : ${this.reasonsOf(msgId)}${note ? ` — « ${note} »` : ''}. C’est interdit par les conditions d’utilisation de Papote.`);
-      this.wipeMsg(r);
+      this.addNotice(r.from_uid, 'sanction', `L’admin a supprimé ton message ${pro ? 'de Papote Pro ' : ''}du ${when} après un signalement. Raison : ${this.reasonsOf(msgId)}${note ? ` — « ${note} »` : ''}. C’est interdit par les conditions d’utilisation de Papote.`);
+      if (!pro) this.wipeMsg(r);
     }
     const said = action === 'delete' || !there
       ? 'Ton signalement a été traité : le message n’est plus visible. Merci !'
@@ -2025,6 +1986,10 @@ const OPS = {
   // Seulement celles qui ne sont plus visibles dans la conversation.
   async adminDropEvidence(uid, { msgId }) {
     must(this.isAdmin(uid));
+    if (this.one(`SELECT 1 AS x FROM reports WHERE msg_id = ? AND substr(chat_id, 1, 4) = 'pro_'`, String(msgId))) {
+      must(await this.pro().dropEvidence(String(msgId)), 'not-found');
+      return;
+    }
     const rows = this.hiddenEvidence(String(msgId));
     must(rows.length, 'not-found');
     for (const e of rows) {
@@ -2084,6 +2049,7 @@ const OPS = {
       this.sql.exec('DELETE FROM push_subs WHERE uid = ?', u.uid);
       this.sql.exec('DELETE FROM scheduled WHERE uid = ?', u.uid);
       for (const ws of this.ctx.getWebSockets(u.uid)) { try { ws.close(4003, 'banned'); } catch {} }
+      this.tellPro('signOut', { uid: u.uid, code: 4003 });
       this.sendAll({ t: 'personGone', uid: u.uid });
     } else {
       this.sql.exec('UPDATE users SET banned_at = NULL, ban_reason = NULL WHERE uid = ?', u.uid);
@@ -3039,6 +3005,50 @@ async function readJson(request) {
   try { return await request.json(); } catch { return {}; }
 }
 
+// Envoie une photo ou un fichier au navigateur (ou seulement un morceau, pour les vidéos qu'on avance).
+// once : photo "à voir une fois", jamais gardée en cache. L'accès doit déjà être vérifié !
+async function sendBlob(request, env, storeName, id, once = false) {
+  if (!once && request.headers.get('If-None-Match') === `"${id}"`) return new Response(null, { status: 304 });
+
+  let start = null;
+  let end = null;
+  const range = (request.headers.get('Range') || '').match(/^bytes=(\d*)-(\d*)$/);
+  if (range && (range[1] || range[2])) {
+    if (range[1]) { start = Number(range[1]); end = range[2] ? Number(range[2]) : null; }
+    else { start = -Number(range[2]); } // les N derniers octets
+  }
+  const store = env.BLOBS.getByName(storeName);
+  let f;
+  if (start != null && start < 0) {
+    const head = await store.get(id, 0, 0);
+    if (!head) return new Response('Introuvable', { status: 404 });
+    f = await store.get(id, Math.max(0, head.size + start), head.size - 1);
+  } else {
+    f = await store.get(id, start, end);
+  }
+  if (!f) return new Response('Introuvable', { status: 404 });
+  if (f.bad) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${f.size}` } });
+
+  const inline = INLINE_TYPES.has(f.type);
+  const headers = {
+    'Content-Type': inline ? f.type : 'application/octet-stream',
+    'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+    'Content-Length': String(f.data.byteLength),
+    'Accept-Ranges': 'bytes',
+    'Cache-Control': 'private, max-age=31536000, immutable',
+    ETag: `"${id}"`,
+    'X-Content-Type-Options': 'nosniff',
+    'Content-Security-Policy': "default-src 'none'; sandbox",
+  };
+  const partial = range && (range[1] || range[2]);
+  if (partial) headers['Content-Range'] = `bytes ${f.start}-${f.end}/${f.size}`;
+  if (once) {
+    headers['Cache-Control'] = 'no-store';
+    delete headers.ETag;
+  }
+  return new Response(request.method === 'HEAD' ? null : f.data, { status: partial ? 206 : 200, headers });
+}
+
 async function route(request, env, url) {
   const path = url.pathname;
   const method = request.method;
@@ -3047,7 +3057,7 @@ async function route(request, env, url) {
 
   // Un autre site n'a pas le droit d'agir à ta place
   const origin = request.headers.get('Origin');
-  if (method !== 'GET' || path === '/api/ws') {
+  if (method !== 'GET' || path === '/api/ws' || path === '/api/pro/ws') {
     if (origin && origin !== url.origin) return json({ error: 'refused' }, 403);
   }
 
@@ -3102,6 +3112,9 @@ async function route(request, env, url) {
     if (r.error) return json({ error: r.error }, 400);
     return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
   }
+  // Papote Pro (la partie travail) : tout est dans pro.js
+  if (path.startsWith('/api/pro/')) return proRoute(request, env, url, { json, liveSession, sendBlob });
+
   // Photo de profil : POST /api/avatar (une image JPEG déjà réduite par le navigateur)
   if (path === '/api/avatar' && method === 'POST') {
     const s = await liveSession(request, env);
@@ -3245,10 +3258,22 @@ async function route(request, env, url) {
       if (page.length < 2000) break;
       after = page.at(-1).seq;
     }
+    // Et ce qui vient de Papote Pro (s'il s'en sert)
+    const pro = env.PRO.getByName('main');
+    const proData = await pro.myData(s.uid);
+    if (proData) {
+      proData.messages_que_j_ai_ecrits = [];
+      for (let after = 0; ;) {
+        const page = await pro.myMessages(s.uid, after);
+        proData.messages_que_j_ai_ecrits.push(...page.map((x) => x.o));
+        if (page.length < 2000) break;
+        after = page.at(-1).seq;
+      }
+    }
     const out = {
       a_lire: 'Tout ce que Papote garde sur toi. Les messages écrits par les autres n’y sont pas (ce sont leurs données), ni les signalements encore en cours d’examen (pour protéger la personne qui a signalé). '
         + `Pour ouvrir une photo ou un fichier, ajoute ${url.origin} devant son adresse, dans un navigateur où tu es connecté.`,
-      cree_le: new Date().toISOString(), ...data, messages_que_j_ai_ecrits: mine,
+      cree_le: new Date().toISOString(), ...data, messages_que_j_ai_ecrits: mine, papote_pro: proData,
     };
     return new Response(JSON.stringify(out, null, 2), {
       headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="papote-mes-donnees.json"', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
@@ -3325,45 +3350,7 @@ async function route(request, env, url) {
     const access = await main.blobAccess(s.uid, chatId, id, s.sid);
     if (access.out) return new Response('Connecte-toi pour voir ce fichier.', { status: 401 });
     if (!access.ok) return new Response(access.gone ? 'Photo déjà vue' : 'Introuvable', { status: access.gone ? 410 : 404 });
-    if (!access.once && request.headers.get('If-None-Match') === `"${id}"`) return new Response(null, { status: 304 });
-
-    let start = null;
-    let end = null;
-    const range = (request.headers.get('Range') || '').match(/^bytes=(\d*)-(\d*)$/);
-    if (range && (range[1] || range[2])) {
-      if (range[1]) { start = Number(range[1]); end = range[2] ? Number(range[2]) : null; }
-      else { start = -Number(range[2]); } // les N derniers octets
-    }
-    const store = env.BLOBS.getByName(chatId);
-    let f;
-    if (start != null && start < 0) {
-      const head = await store.get(id, 0, 0);
-      if (!head) return new Response('Introuvable', { status: 404 });
-      f = await store.get(id, Math.max(0, head.size + start), head.size - 1);
-    } else {
-      f = await store.get(id, start, end);
-    }
-    if (!f) return new Response('Introuvable', { status: 404 });
-    if (f.bad) return new Response(null, { status: 416, headers: { 'Content-Range': `bytes */${f.size}` } });
-
-    const inline = INLINE_TYPES.has(f.type);
-    const headers = {
-      'Content-Type': inline ? f.type : 'application/octet-stream',
-      'Content-Disposition': `${inline ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-      'Content-Length': String(f.data.byteLength),
-      'Accept-Ranges': 'bytes',
-      'Cache-Control': 'private, max-age=31536000, immutable',
-      ETag: `"${id}"`,
-      'X-Content-Type-Options': 'nosniff',
-      'Content-Security-Policy': "default-src 'none'; sandbox",
-    };
-    const partial = range && (range[1] || range[2]);
-    if (partial) headers['Content-Range'] = `bytes ${f.start}-${f.end}/${f.size}`;
-    if (access.once) {
-      headers['Cache-Control'] = 'no-store';
-      delete headers.ETag;
-    }
-    return new Response(method === 'HEAD' ? null : f.data, { status: partial ? 206 : 200, headers });
+    return sendBlob(request, env, chatId, id, access.once);
   }
 
   return json({ error: 'not-found' }, 404);

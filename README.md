@@ -67,6 +67,26 @@ Et aussi :
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
   ↑ pour modifier ton dernier message.
 
+## Papote Pro : travailler en équipe
+
+À l'adresse **`/pro/`** du même site (`https://papote.<ton-compte>.workers.dev/pro/`). C'est le **même compte** que Papote,
+avec un profil en plus : nom complet, poste, entreprise, téléphone, horaires et fuseau horaire.
+Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne se mélangent pas.
+
+- **Espaces de travail** : un par équipe, chacun avec sa couleur. On invite ses amis Papote en un clic
+  (l'invitation arrive dans la conversation Papote), ou n'importe qui avec un lien. Rôles : propriétaire, admin, membre.
+- **Canaux** ouverts ou privés, **messages directs** à 9 maximum, favoris, sourdine par canal.
+- **Fils** de réponses, @mentions (`@canal`, `@ici`), réactions, sondages, fichiers, messages épinglés, gardés ou programmés.
+- **Tâches** : tableau « À faire / En cours / Fini », avec une personne, une date et une priorité. Un message peut devenir une tâche.
+- **Note partagée** dans chaque canal, **rappels**, recherche (Ctrl+K), page « Aujourd'hui »
+  avec l'agenda de l'équipe sur 7 jours.
+- **Réunions** audio, vidéo et partage d'écran, à 8 maximum.
+- **Statut**, pause des notifications, et pas de notification hors des horaires de travail (si on veut).
+- Commandes : `/tache`, `/rappel`, `/sondage`, `/reunion`, `/statut`, `/sujet`, `/inviter`.
+
+Le code : `public/pro/` (l'interface) et `src/pro.js` (le serveur, un Durable Object à part avec sa propre base).
+`src/outils.js` contient ce que les deux parties partagent. Les signalements arrivent dans le même tableau de bord admin.
+
 ## Comment ça marche
 
 Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.

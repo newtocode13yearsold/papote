@@ -1,7 +1,9 @@
 // Service worker de Papote :
 // - permet d'installer Papote comme une application (et de l'ouvrir même sans réseau)
 // - affiche les notifications (obligatoire sur téléphone Android) et ouvre la bonne conversation au clic.
-const CACHE = 'papote-v23';
+// Papote Pro (/pro/) a son propre service worker, ses caches et ses fenêtres : on n'y touche pas.
+const CACHE = 'papote-v24';
+const isPro = (url) => new URL(url).pathname.startsWith('/pro');
 const SHELL = [
   './', 'style.css', 'app.js', 'api.js', 'safety.js', 'theme-boot.js', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/apple-touch-icon.png',
@@ -18,7 +20,7 @@ self.addEventListener('install', (e) => {
 
 self.addEventListener('activate', (e) => {
   e.waitUntil((async () => {
-    for (const key of await caches.keys()) if (key !== CACHE) await caches.delete(key);
+    for (const key of await caches.keys()) if (key !== CACHE && !key.startsWith('papote-pro-')) await caches.delete(key);
     await self.clients.claim();
   })());
 });
@@ -29,7 +31,7 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(req.url);
   if (req.method !== 'GET' || url.origin !== self.location.origin) return;
   // Le serveur (/api/...) : jamais gardé en cache ici (les photos ont déjà leur propre cache)
-  if (url.pathname.startsWith('/api/')) return;
+  if (url.pathname.startsWith('/api/') || isPro(url)) return;
   e.respondWith((async () => {
     try {
       const res = await fetch(req);
@@ -54,7 +56,7 @@ self.addEventListener('push', (e) => {
   e.waitUntil((async () => {
     // Papote déjà à l'écran : pas besoin de notification
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    if (wins.some((c) => c.visibilityState === 'visible' && c.focused)) return;
+    if (wins.some((c) => !isPro(c.url) && c.visibilityState === 'visible' && c.focused)) return;
     await self.registration.showNotification(d.title || 'Papote', {
       body: d.body || 'Nouveau message',
       tag: d.tag || 'papote',
@@ -71,7 +73,7 @@ self.addEventListener('notificationclick', (e) => {
   const chatId = e.notification.data?.chatId;
   e.waitUntil((async () => {
     const wins = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const win = wins.find((c) => new URL(c.url).origin === self.location.origin);
+    const win = wins.find((c) => new URL(c.url).origin === self.location.origin && !isPro(c.url));
     if (win) {
       await win.focus();
       if (chatId) win.postMessage({ openChat: chatId });
