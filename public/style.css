@@ -1105,13 +1105,6 @@ input[readonly] { opacity: .75; }
 .report-line.reported { background: color-mix(in srgb, var(--danger) 16%, transparent); outline: 1px solid var(--danger); }
 .report-card .inline-row { flex-wrap: wrap; }
 .report-context { position: relative; }
-/* Lien vers Papote Pro */
-.pro-bar { display: flex; align-items: center; gap: 10px; margin: 14px 16px 0; padding: 8px 12px; border-radius: 12px; background: #12403b; color: #fff; text-decoration: none; }
-.pro-bar:hover { background: #1a544d; }
-.pro-bar span { flex: 1; min-width: 0; }
-.pro-bar strong, .pro-bar small { display: block; line-height: 1.3; }
-.pro-bar small { opacity: .8; }
-.pro-bar svg { width: 20px; height: 20px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 /* Lien vers le tableau de bord (admin seulement) */
 .admin-bar {
   display: flex; align-items: center; gap: 10px; margin: 14px 16px 0; padding: 10px 12px; border-radius: 12px;

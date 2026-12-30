@@ -32,6 +32,9 @@ function showAuth(signup = false, msg = '') {
 }
 $('tabLogin').onclick = () => showAuth(false);
 $('tabSignup').onclick = () => showAuth(true);
+$('installBtn').hidden = D.installed();
+$('installBtn').onclick = D.installApp;
+window.addEventListener('appinstalled', () => { window.__proInstall = null; toast('Papote Pro est installé'); });
 for (const form of [$('loginForm'), $('signupForm')]) {
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -101,7 +104,7 @@ function showWelcome() {
         : [h('h1', null, 'Où est-ce que tu travailles ?'), h('p', null, 'Un espace réunit une équipe, avec ses canaux, ses tâches et ses fichiers.')],
       h('div', { class: 'choices' }, h('button', { type: 'button', onclick: D.newSpaceDialog }, icon('plus'), h('strong', null, 'Créer un espace'), h('small', null, 'Pour ton équipe, ton projet, ton club')),
         h('button', { type: 'button', onclick: () => D.joinDialog() }, icon('link'), h('strong', null, 'Rejoindre un espace'), h('small', null, 'Avec le lien d’invitation qu’on t’a envoyé'))),
-    ]), h('nav', { class: 'legal' }, h('a', { href: '/' }, 'Papote (amis)'), h('button', { type: 'button', class: 'sublink', onclick: A.logout }, 'Se déconnecter'))));
+    ]), h('nav', { class: 'legal' }, D.installed() ? null : h('button', { type: 'button', class: 'sublink', onclick: D.installApp }, 'Installer l’appli'), h('a', { href: '/' }, 'Papote (amis)'), h('button', { type: 'button', class: 'sublink', onclick: A.logout }, 'Se déconnecter'))));
 }
 // Où aller maintenant ? Profil → espace → application
 function proceed() {

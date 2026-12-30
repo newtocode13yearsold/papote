@@ -116,6 +116,24 @@ function notifItems() {
     { icon: S.me.notifOff ? 'bell' : 'belloff', label: S.me.notifOff ? 'Rallumer les notifications' : 'Tout couper, partout', run: () => did('setNotif', { off: !S.me.notifOff }) },
   ];
 }
+// ---------- L'appli : l'installer, et la recharger pour avoir la dernière version ----------
+export const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+// Le navigateur propose parfois d'installer d'un clic. Sinon (iPhone, Firefox, ou Papote déjà installé : Chrome croit alors que c'est la même appli), on montre comment faire.
+export function installApp() {
+  const ready = window.__proInstall;
+  if (ready) { window.__proInstall = null; ready.prompt(); return; }
+  const ua = navigator.userAgent;
+  const url = `${location.origin}/pro/`;
+  const steps = /iphone|ipad|ipod/i.test(ua) || (/macintosh/i.test(ua) && navigator.maxTouchPoints > 1)
+    ? ['Ouvre ce lien dans Safari.', 'Touche le bouton Partager (un carré avec une flèche vers le haut).', 'Choisis « Sur l’écran d’accueil », puis « Ajouter ».']
+    : /android/i.test(ua) ? ['Ouvre ce lien dans Chrome.', 'Touche le menu ⋮ en haut à droite.', 'Choisis « Ajouter à l’écran d’accueil », puis « Installer ».']
+      : /firefox/i.test(ua) ? ['Ouvre ce lien dans Chrome ou Edge : Firefox ne sait pas installer d’applis sur ordinateur.']
+        : /edg\//i.test(ua) ? ['Ouvre le menu … en haut à droite.', 'Choisis « Applications », puis « Installer ce site en tant qu’application ».']
+          : ['Ouvre le menu ⋮ en haut à droite.', 'Choisis « Caster, enregistrer et partager », puis « Installer la page en tant qu’application ».'];
+  dialog({ title: 'Installer Papote Pro', cls: 'small', body: [h('ol', { class: 'howto' }, steps.map((t) => h('li', null, t))),
+    h('div', { class: 'row' }, h('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Lien de Papote Pro', onfocus: (e) => e.target.select() }), btn('Copier le lien', () => copyText(url), 'main')),
+    h('p', { class: 'mute' }, 'Tu l’installes une seule fois. Pour avoir les nouveautés, il suffit de recharger la page.')] });
+}
 export function meMenu(anchor) {
   menu(anchor, [
     { title: `@${S.me.username}` },
@@ -123,7 +141,8 @@ export function meMenu(anchor) {
     { icon: 'user', label: 'Mon profil pro', run: profileDialog },
     { icon: 'bell', label: 'Notifications', hint: S.me.notifOff ? 'coupées' : S.me.dndUntil > Date.now() ? 'en pause' : '', run: () => setTimeout(() => menu(anchor, notifItems())) },
     { icon: 'sun', label: 'Mode jour ou nuit', hint: { auto: 'auto', light: 'jour', dark: 'nuit' }[window.ProTheme.get()], run: () => setTimeout(() => menu(anchor, [['auto', 'Comme l’appareil'], ['light', 'Jour'], ['dark', 'Nuit']].map(([v, l]) => ({ label: l, on: window.ProTheme.get() === v, run: () => window.ProTheme.set(v) })))) },
-    window.__proInstall && { icon: 'dl', label: 'Installer Papote Pro', run: () => { window.__proInstall.prompt(); window.__proInstall = null; } },
+    !installed() && { icon: 'dl', label: 'Installer l’appli', run: installApp },
+    { icon: 'reload', label: 'Recharger', hint: 'dernière version', run: () => location.reload() },
     '-',
     { icon: 'wave', label: 'Aller sur Papote (amis)', run: () => { location.href = '/'; } },
     { icon: 'out', label: 'Se déconnecter', danger: true, run: A.logout },

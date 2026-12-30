@@ -3273,7 +3273,7 @@ async function route(request, env, url) {
     const out = {
       a_lire: 'Tout ce que Papote garde sur toi. Les messages écrits par les autres n’y sont pas (ce sont leurs données), ni les signalements encore en cours d’examen (pour protéger la personne qui a signalé). '
         + `Pour ouvrir une photo ou un fichier, ajoute ${url.origin} devant son adresse, dans un navigateur où tu es connecté.`,
-      cree_le: new Date().toISOString(), ...data, messages_que_j_ai_ecrits: mine, papote_pro: proData,
+      cree_le: new Date().toISOString(), ...data, messages_que_j_ai_ecrits: mine, ...(proData && { papote_pro: proData }),
     };
     return new Response(JSON.stringify(out, null, 2), {
       headers: { 'Content-Type': 'application/json; charset=utf-8', 'Content-Disposition': 'attachment; filename="papote-mes-donnees.json"', 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },

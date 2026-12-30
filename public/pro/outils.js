@@ -22,7 +22,7 @@ export function fill(el, ...kids) { el.replaceChildren(); return put(el, ...kids
 export const $ = (id) => document.getElementById(id);
 
 const ICONS = {
-  plus: 'M12 5v14M5 12h14', x: 'M18 6L6 18M6 6l12 12', back: 'M15 18l-6-6 6-6', next: 'M9 18l6-6-6-6', down: 'M6 9l6 6 6-6', check: 'M5 12.5l4.5 4.5L19 7.5',
+  plus: 'M12 5v14M5 12h14', reload: 'M20 12a8 8 0 1 1-2.500-5.800M20 4v5h-5', x: 'M18 6L6 18M6 6l12 12', back: 'M15 18l-6-6 6-6', next: 'M9 18l6-6-6-6', down: 'M6 9l6 6 6-6', check: 'M5 12.5l4.5 4.5L19 7.5',
   search: 'M11 4a7 7 0 1 0 0 14 7 7 0 0 0 0-14zM20 20l-4-4', more: 'M5 12h.01M12 12h.01M19 12h.01', send: 'M4 12l16-8-5 16-3.5-6.5z',
   sun: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6L19 19M5 19l1.4-1.4M17.6 6.4L19 5',
   at: 'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM16 8v5a3 3 0 0 0 5 2v-3a9 9 0 1 0-4 7.5', thread: 'M4 5h16v11h-9l-5 4v-4H4zM8 9h8M8 12h5',
