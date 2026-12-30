@@ -186,7 +186,8 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 }
 .chat-title { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .chat-head strong { font-size: 17px; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#chatStatus { font-size: 12px; color: var(--muted); }
+/* Toujours sur une seule ligne : trop long, le texte se coupe avec … */
+#chatStatus { font-size: 12px; color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #chatStatus:empty { display: none; }
 #chatStatus.online { color: var(--ok); font-weight: 600; }
 
@@ -401,6 +402,11 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
   .app.in-chat .sidebar { display: none; }
   .app.in-chat .chat { display: flex; }
   .back { display: grid; margin-left: -8px; }
+  /* En haut : retour, nom, appels et ⋮. Le reste est dans le menu ⋮, pour laisser la place au nom */
+  .chat-head { gap: 0; padding: 8px; }
+  .chat-head .back { margin-left: 0; }
+  .chat-head-info { margin: 0; }
+  #searchBtn, #pinBtn, #groupBtn { display: none; }
   .bubble { max-width: 85%; }
 }
 
@@ -702,6 +708,7 @@ input:focus, textarea:focus { border-color: var(--accent); box-shadow: 0 0 0 3px
 /* ---------- Zone de texte : emojis, micro ---------- */
 .text-wrap { flex: 1; min-width: 0; position: relative; display: flex; }
 .text-wrap textarea { padding-right: 46px; overflow-y: hidden; }
+.text-wrap textarea::placeholder { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .emoji-btn { position: absolute; right: 4px; bottom: 3px; width: 40px; height: 40px; border-radius: 50%; }
 .emoji-btn svg { width: 22px; height: 22px; }
 .emoji-btn[aria-expanded="true"] { color: var(--accent-text); }
