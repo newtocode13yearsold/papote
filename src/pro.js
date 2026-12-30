@@ -92,6 +92,9 @@ export class Pro extends DurableObject {
       space_id TEXT NOT NULL, uid TEXT NOT NULL, role TEXT NOT NULL, joined_at INTEGER NOT NULL, PRIMARY KEY (space_id, uid)
     )`);
     s.exec(`CREATE INDEX IF NOT EXISTS sm_uid ON space_members(uid)`);
+    // Le poste et l'entreprise dans cet espace-là (vide : ceux du profil)
+    const cols = this.all(`SELECT name FROM pragma_table_info('space_members')`).map((r) => r.name);
+    for (const col of ['title', 'company']) if (!cols.includes(col)) s.exec(`ALTER TABLE space_members ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
     // Une invitation pour une seule personne (un ami de Papote) : son lien ne marche que pour elle
     s.exec(`CREATE TABLE IF NOT EXISTS invites (
       code TEXT PRIMARY KEY, space_id TEXT NOT NULL, uid TEXT NOT NULL, by_uid TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (space_id, uid)
@@ -283,8 +286,8 @@ export class Pro extends DurableObject {
         statut: `${u.emoji} ${u.status}`.trim(), jours_travailles: u.work_days, debut_minutes: u.work_start, fin_minutes: u.work_end,
         notifications_seulement_pendant_mes_horaires: !!u.quiet, inscription: D(u.created_at), derniere_visite: D(u.last_seen),
       },
-      espaces: this.all('SELECT s.name, m.role, m.joined_at FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE m.uid = ?', uid)
-        .map((s) => ({ nom: s.name, role: s.role, depuis: D(s.joined_at) })),
+      espaces: this.all('SELECT s.name, m.role, m.title, m.company, m.joined_at FROM space_members m JOIN spaces s ON s.id = m.space_id WHERE m.uid = ?', uid)
+        .map((s) => ({ nom: s.name, role: s.role, poste: s.title || u.title, entreprise: s.company || u.company, depuis: D(s.joined_at) })),
       invitations_recues: this.invitesFor(uid).map((i) => ({ espace: i.name, par: i.by, le: D(i.at) })),
       canaux: this.all('SELECT channel_id, notif, starred FROM channel_members WHERE uid = ?', uid).map((c) => ({ canal: chan(c.channel_id), notifications: c.notif, favori: !!c.starred })),
       taches: this.all('SELECT * FROM tasks WHERE created_by = ? OR assignee = ?', uid, uid).map((t) => ({
@@ -464,14 +467,16 @@ export class Pro extends DurableObject {
   stateFor(uid) {
     const people = {};
     for (const id of this.colleagues(uid)) people[id] = this.person(id);
+    const spaces = this.all('SELECT space_id FROM space_members WHERE uid = ? ORDER BY joined_at', uid).map((r) => this.spaceOut(r.space_id, uid));
+    // Un message direct avec quelqu'un qui a quitté l'espace garde son nom
+    Object.assign(people, this.strangers(uid, spaces.flatMap((s) => s.channels.flatMap((c) => (c.with || []).map((u) => ({ uid: u }))))));
     const huddles = {};
     for (const ws of this.ctx.getWebSockets()) {
       const id = ws.readyState === 1 && ws.deserializeAttachment()?.huddle?.channelId;
       if (id && !huddles[id] && this.one('SELECT 1 AS x FROM channel_members WHERE channel_id = ? AND uid = ?', id, uid)) huddles[id] = this.huddleInfo(id);
     }
     return {
-      now: Date.now(), me: this.meOut(uid), people, huddles, pushKey: this.vapid?.pub || null,
-      spaces: this.all('SELECT space_id FROM space_members WHERE uid = ? ORDER BY joined_at', uid).map((r) => this.spaceOut(r.space_id, uid)),
+      now: Date.now(), me: this.meOut(uid), people, spaces, huddles, pushKey: this.vapid?.pub || null,
       saved: this.all('SELECT msg_id FROM saved WHERE uid = ?', uid).map((r) => r.msg_id),
       reminders: this.all('SELECT * FROM reminders WHERE uid = ? ORDER BY at', uid).map((r) => this.reminderOut(r)),
       scheduled: this.scheduledOf(uid), invites: this.invitesFor(uid),
@@ -519,7 +524,7 @@ export class Pro extends DurableObject {
     const canInvite = s.invite === 'all' || (s.invite === 'admins' && RANK[role] >= 1);
     return {
       id: s.id, name: s.name, about: s.about, color: s.color, invite: s.invite, code: canInvite ? s.code : null, role, createdAt: s.created_at,
-      members: this.all('SELECT uid, role FROM space_members WHERE space_id = ? ORDER BY joined_at', spaceId),
+      members: this.all('SELECT uid, role, title, company FROM space_members WHERE space_id = ? ORDER BY joined_at', spaceId),
       channels: this.all(
         `SELECT c.id FROM channels c LEFT JOIN channel_members m ON m.channel_id = c.id AND m.uid = ?
          WHERE c.space_id = ? AND (c.kind = 'public' OR m.uid IS NOT NULL)`, uid, spaceId,
@@ -876,7 +881,8 @@ const OPS = {
   },
 
   // ----- Mon profil pro -----
-  saveProfile(uid, { profile: p }) {
+  // jobs : le poste et l'entreprise espace par espace [{ spaceId, title, company }]
+  saveProfile(uid, { profile: p, jobs }) {
     must(p && typeof p === 'object', 'invalid');
     const name = line(p.name, 60);
     must(name.length >= 2, 'name');
@@ -889,6 +895,15 @@ const OPS = {
       name, line(p.title, 80), line(p.company, 80), phone, String(p.bio || '').trim().slice(0, 500), p.tz, min(p.workStart), min(p.workEnd), days, p.quiet ? 1 : 0, uid);
     this.sendPerson(uid);
     this.sendTo([uid], { t: 'me', me: this.meOut(uid) });
+    for (const j of Array.isArray(jobs) ? jobs.slice(0, SPACES_MAX) : []) {
+      const was = this.one('SELECT space_id, title, company FROM space_members WHERE space_id = ? AND uid = ?', String(j?.spaceId), uid);
+      if (!was) continue; // il n'est plus dans cet espace
+      const title = line(j.title, 80), company = line(j.company, 80);
+      if (title === was.title && company === was.company) continue;
+      this.run('UPDATE space_members SET title = ?, company = ? WHERE space_id = ? AND uid = ?', title, company, was.space_id, uid);
+      // Seuls les membres de cet espace l'apprennent
+      this.sendTo(this.spaceUids(was.space_id), { t: 'member', spaceId: was.space_id, uid, title, company });
+    }
   },
   async acceptRules(uid) { await this.env.PAPOTE.getByName('main').proAcceptRules(uid); },
   setStatus(uid, { emoji, status, until }) {

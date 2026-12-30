@@ -18,13 +18,14 @@ function formDialog({ title, cls, fields, save, onsave, extra }) {
 const text = (value = '', max = 80, props = {}) => h('input', { type: 'text', value, maxlength: String(max), ...props });
 
 // ---------- Mon profil pro ----------
-export function profileForm(onsaved, label) {
+// here : l'espace dont on veut changer le poste (on arrive directement sur sa ligne)
+export function profileForm(onsaved, label, here = null) {
   const p = S.me;
   let zones = [];
   try { zones = Intl.supportedValuesOf('timeZone'); } catch {}
-  const here = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Paris';
-  const tzNow = p.needsProfile ? here : p.tz;
-  zones = [...new Set([tzNow, here, ...zones])];
+  const tzHere = Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Paris';
+  const tzNow = p.needsProfile ? tzHere : p.tz;
+  zones = [...new Set([tzNow, tzHere, ...zones])];
   const f = {
     name: text(p.needsProfile ? '' : p.name, 60, { required: true, minlength: '2', autocomplete: 'name', placeholder: 'Camille Martin' }),
     title: text(p.title, 80, { autocomplete: 'organization-title', placeholder: 'Graphiste, cheffe de projet, élève…' }),
@@ -40,6 +41,18 @@ export function profileForm(onsaved, label) {
     const c = h('input', { type: 'checkbox', checked: p.workDays.includes(String(i + 1)), value: String(i + 1) });
     return h('label', { class: 'day1', title: ['lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi', 'dimanche'][i] }, c, h('span', null, d));
   });
+  // Plusieurs espaces : un poste et une entreprise pour chacun. Une case vide montre en gris ce qui sera affiché.
+  const jobs = S.spaces.length > 1 ? S.spaces.map((s) => {
+    const m = s.members.find((x) => x.uid === p.uid) || {};
+    return { s, title: text(m.title, 80, { autocomplete: 'off' }), company: text(m.company, 80, { autocomplete: 'off' }) };
+  }) : [];
+  const usual = () => { for (const j of jobs) { j.title.placeholder = f.title.value.trim() || 'Ton poste ici'; j.company.placeholder = f.company.value.trim() || 'Pour qui tu travailles ici'; } };
+  f.title.addEventListener('input', usual); f.company.addEventListener('input', usual); usual();
+  if (here) setTimeout(() => { const j = jobs.find((x) => x.s.id === here); (j?.title || f.title).focus({ preventScroll: true });
+    // Seul le contenu de la fenêtre défile : son titre reste en haut
+    const card = j?.title.closest('.jobcard'), body = card?.closest('.dlg-body');
+    if (body) body.scrollTop += card.getBoundingClientRect().top - body.getBoundingClientRect().top - 70;
+  });
   const save = submitBtn(label);
   return h('form', { class: 'form', onsubmit: async (e) => {
     e.preventDefault();
@@ -48,12 +61,15 @@ export function profileForm(onsaved, label) {
     const ok = S.rulesOk && await did('saveProfile', { profile: {
       name: f.name.value, title: f.title.value, company: f.company.value, phone: f.phone.value, bio: f.bio.value, tz: f.tz.value,
       workStart: timeToMin(f.start.value), workEnd: timeToMin(f.end.value), workDays: days.map((l) => l.firstChild).filter((c) => c.checked).map((c) => c.value).join(''), quiet: f.quiet.checked,
-    } });
+    }, jobs: jobs.map((j) => ({ spaceId: j.s.id, title: j.title.value, company: j.company.value })) });
     save.disabled = false;
     if (ok) onsaved();
   } },
   field('Nom complet', f.name, 'C’est le nom que tes collègues voient, à la place de ton pseudo.'),
   h('div', { class: 'two' }, field('Poste ou rôle', f.title), field('Entreprise ou organisation', f.company)),
+  jobs.length ? h('fieldset', null, h('legend', null, 'Dans chaque espace'), h('p', { class: 'mute' }, 'Ton poste ou ton entreprise change selon le projet ? Écris-les ici : seuls les membres de cet espace les voient. Une case vide garde ce que tu as mis au-dessus.'),
+    jobs.map((j) => h('div', { class: 'jobcard', 'data-color': j.s.color, role: 'group', 'aria-label': j.s.name }, h('b', null, j.s.name), h('div', { class: 'two' }, field('Poste ou rôle', j.title), field('Entreprise ou organisation', j.company)))))
+    : h('p', { class: 'mute' }, 'Quand tu seras dans plusieurs espaces, tu pourras mettre un poste et une entreprise différents dans chacun.'),
   h('div', { class: 'two' }, field('Téléphone (si tu veux)', f.phone), field('Fuseau horaire', f.tz)),
   h('fieldset', null, h('legend', null, 'Quand tu travailles'), h('div', { class: 'row wrap' }, h('div', { class: 'days' }, days), h('span', { class: 'row' }, 'de', f.start, 'à', f.end)),
     h('label', { class: 'check' }, f.quiet, h('span', null, 'Pas de notification en dehors de ces horaires'))),
@@ -62,10 +78,10 @@ export function profileForm(onsaved, label) {
   S.rulesOk ? null : h('label', { class: 'check' }, f.rules, h('span', null, 'J’accepte ', h('a', { href: '/conditions', target: '_blank' }, 'les conditions d’utilisation'), ' de Papote.')),
   h('div', { class: 'row end' }, save));
 }
-export function profileDialog() {
+export function profileDialog(here = null) {
   const d = dialog({ title: 'Mon profil pro', body: [
     h('div', { class: 'row idline' }, avatar(S.me.uid, 'l'), h('span', null, h('strong', null, `@${S.me.username}`), h('small', null, 'Ta photo, ton pseudo et ton mot de passe se changent dans ', h('a', { href: '/' }, 'Papote'), '.'))),
-    profileForm(() => { d.close(); toast('Profil enregistré'); }, 'Enregistrer'),
+    profileForm(() => { d.close(); toast('Profil enregistré'); }, 'Enregistrer', here),
   ] });
 }
 
@@ -138,7 +154,7 @@ export function meMenu(anchor) {
   menu(anchor, [
     { title: `@${S.me.username}` },
     { icon: 'smile', label: S.me.status || S.me.emoji ? `${S.me.emoji} ${S.me.status}` : 'Choisir un statut', run: statusDialog },
-    { icon: 'user', label: 'Mon profil pro', run: profileDialog },
+    { icon: 'user', label: 'Mon profil pro', run: () => profileDialog() },
     { icon: 'bell', label: 'Notifications', hint: S.me.notifOff ? 'coupées' : S.me.dndUntil > Date.now() ? 'en pause' : '', run: () => setTimeout(() => menu(anchor, notifItems())) },
     { icon: 'sun', label: 'Mode jour ou nuit', hint: { auto: 'auto', light: 'jour', dark: 'nuit' }[window.ProTheme.get()], run: () => setTimeout(() => menu(anchor, [['auto', 'Comme l’appareil'], ['light', 'Jour'], ['dark', 'Nuit']].map(([v, l]) => ({ label: l, on: window.ProTheme.get() === v, run: () => window.ProTheme.set(v) })))) },
     !installed() && { icon: 'dl', label: 'Installer l’appli', run: installApp },
@@ -340,6 +356,8 @@ export function editChanDialog(c) {
 }
 
 // ---------- Panneau de droite ----------
+// Ce qu'on peut ouvrir d'un canal, à part ses messages
+export const CHAN_PAGES = [['note', 'Note partagée', 'note'], ['pins', 'Messages épinglés', 'pin'], ['files', 'Fichiers', 'file'], ['tasks', 'Tâches', 'task']];
 export function infoPane(pane, c) {
   const mayManage = isBoss() || c.createdBy === S.me.uid;
   const members = c.members.map(person).sort((a, b) => b.online - a.online || a.name.localeCompare(b.name, 'fr'));
@@ -347,6 +365,7 @@ export function infoPane(pane, c) {
   fill(pane, h('header', { class: 'phead' }, h('h2', null, chanLabel(c)), iconBtn('x', 'Fermer', () => A.pane(null))), h('div', { class: 'pbody' },
     c.kind === 'dm' ? null : h('section', null, h('h3', null, 'Sujet'), h('p', null, c.topic || 'Pas encore de sujet.'), h('p', { class: 'mute' }, `${c.kind === 'private' ? 'Canal privé' : 'Canal ouvert à tout l’espace'}, créé par ${nameOf(c.createdBy)} le ${new Date(c.createdAt).toLocaleDateString('fr-FR')}.`), canPost(c) ? btn('Modifier', () => editChanDialog(c), 'ghost small') : null),
     c.joined ? h('section', null, field('Me prévenir pour', notif), btn(c.starred ? 'Retirer des favoris' : 'Mettre en favori', () => did('chanPrefs', { channelId: c.id, starred: !c.starred }), 'ghost small')) : null,
+    h('section', null, h('h3', null, c.kind === 'dm' ? 'Dans cette conversation' : 'Dans ce canal'), h('div', { class: 'gotos' }, CHAN_PAGES.map(([t, l, i]) => h('button', { type: 'button', class: 'line', onclick: () => A.go({ channelId: c.id, tab: t }) }, icon(i), h('span', { class: 'grow' }, l))))),
     h('section', null, h('h3', null, plural(c.members.length, 'membre')), canPost(c) && c.kind !== 'dm' ? btn('Ajouter des personnes', () => addPeopleDialog(c), 'ghost small') : null,
       members.map((p) => h('div', { class: 'line' }, h('button', { type: 'button', class: 'plainbtn row grow', onclick: () => A.pane({ type: 'person', uid: p.uid }) }, avatar(p.uid, '', true), h('span', null, h('strong', null, nameOf(p.uid)), h('small', null, p.title || `@${p.username}`))),
         c.kind !== 'dm' && !c.home && mayManage && p.uid !== S.me.uid && canPost(c) ? iconBtn('x', `Retirer ${p.name} du canal`, async () => { if (await confirmBox({ title: `Retirer ${p.name} de #${c.name} ?`, text: 'Ses messages restent dans le canal.', yes: 'Retirer' })) did('leaveChan', { channelId: c.id, other: p.uid }); }) : null))),
@@ -357,14 +376,14 @@ export function infoPane(pane, c) {
     }, 'ghost small') : null) : null));
 }
 export function personPane(pane, uid) {
-  const p = uid === S.me.uid ? { ...person(uid), ...S.me } : person(uid);
+  const p = person(uid);
   const role = space()?.members.find((m) => m.uid === uid)?.role;
   const t = p.tz && localClock(p);
   const row = (k, v) => (v ? [h('dt', null, k), h('dd', null, v)] : null);
   fill(pane, h('header', { class: 'phead' }, h('h2', null, 'Profil'), iconBtn('x', 'Fermer', () => A.pane(null))), h('div', { class: 'pbody who1' }, avatar(uid, 'xl', true), h('h3', null, p.name), p.title ? h('p', null, p.title) : null,
     p.emoji || p.status ? h('p', { class: 'statusline' }, `${p.emoji || ''} ${p.status || ''}`) : null,
     p.left ? h('p', { class: 'mute' }, 'Cette personne n’est plus dans l’espace.') : [
-      uid === S.me.uid ? btn('Modifier mon profil', profileDialog, 'main') : btn('Envoyer un message', () => openDm([uid]), 'main'),
+      uid === S.me.uid ? btn('Modifier mon profil', () => profileDialog(S.at.spaceId), 'main') : btn('Envoyer un message', () => openDm([uid]), 'main'),
       h('dl', null, row('Pseudo', `@${p.username}`), row('Entreprise', p.company), row('Téléphone', p.phone && h('a', { href: `tel:${p.phone.replace(/[^+\d]/g, '')}` }, p.phone)), row('Heure locale', `${t.time}${t.working ? '' : ' (hors de ses horaires)'}`), row('Horaires', workText(p)),
         row('En ligne', p.dndUntil > Date.now() ? 'Ne pas déranger' : p.online ? 'Oui' : p.lastSeen ? `Vu ${when(p.lastSeen)}` : 'Pas encore venu'), row('Rôle', { owner: 'Propriétaire', admin: 'Admin' }[role])),
       p.bio ? h('section', null, h('h3', null, 'À propos'), h('p', { class: 'pre' }, p.bio)) : null]));

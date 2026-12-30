@@ -71,6 +71,7 @@ Et aussi :
 
 À l'adresse **`/pro/`** du même site (`https://papote.<ton-compte>.workers.dev/pro/`). C'est le **même compte** que Papote,
 avec un profil en plus : nom complet, poste, entreprise, téléphone, horaires et fuseau horaire.
+Le poste et l'entreprise peuvent être différents dans chaque espace.
 Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne se mélangent pas.
 
 - **Espaces de travail** : un par équipe, chacun avec sa couleur. On invite ses amis Papote en un clic

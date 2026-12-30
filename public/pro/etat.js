@@ -7,7 +7,7 @@ export const S = {
   msgs: {},   // canal → { list, older, newer, ready }
   tasks: {},  // espace → [tâches]
   typing: {}, // canal → { uid: jusqu'à quand }
-  // Où on est : espace, vue (today, activity, threads, tasks, later, files, people ou chan), canal, onglet, panneau de droite
+  // Où on est : espace, vue (today, activity, threads, tasks, later, files, people ou chan), canal, ce qu'on regarde du canal (msgs, note, pins, files, tasks), panneau de droite
   at: { spaceId: null, view: 'today', channelId: null, tab: 'msgs', pane: null },
 };
 // Les actions partagées entre les fichiers (remplies par app.js)
@@ -31,7 +31,13 @@ export async function did(op, data) { return (await ask(op, data)) !== undefined
 
 export const space = (id = S.at.spaceId) => S.spaces.find((s) => s.id === id) || null;
 export function chan(id = S.at.channelId) { for (const s of S.spaces) { const c = s.channels.find((x) => x.id === id); if (c) return c; } return null; }
-export const person = (uid) => S.people[uid] || { uid, name: 'Compte supprimé', username: '', left: true };
+// Une personne, telle qu'on la connaît dans l'espace ouvert : son poste et son entreprise peuvent changer d'un espace à l'autre
+export function person(uid) {
+  const p = S.people[uid];
+  if (!p) return { uid, name: 'Compte supprimé', username: '', left: true };
+  const m = space()?.members.find((x) => x.uid === uid);
+  return m && (m.title || m.company) ? { ...p, title: m.title || p.title, company: m.company || p.company } : p;
+}
 export const nameOf = (uid) => (uid === S.me?.uid ? S.me.name : person(uid).name);
 export const isBoss = (s = space()) => !!s && s.role !== 'member';
 export const canPost = (c) => c.joined && !c.archived;

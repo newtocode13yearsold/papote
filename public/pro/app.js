@@ -135,7 +135,7 @@ function readHash() {
   if (q.get('rejoindre')) { history.replaceState(null, '', '/pro/'); D.joinDialog(q.get('rejoindre')); }
   const c = chan(q.get('c'));
   const s = c ? space(c.spaceId) : space(q.get('s')) || space(lastSpace()) || S.spaces[0];
-  S.at = { spaceId: s.id, view: c ? 'chan' : VIEWS[q.get('v')] ? q.get('v') : 'today', channelId: c?.id || null, tab: c && TABS.some(([t]) => t === q.get('t')) ? q.get('t') : 'msgs', pane: null, side: !c && !q.get('v') };
+  S.at = { spaceId: s.id, view: c ? 'chan' : VIEWS[q.get('v')] ? q.get('v') : 'today', channelId: c?.id || null, tab: c && D.CHAN_PAGES.some(([t]) => t === q.get('t')) ? q.get('t') : 'msgs', pane: null, side: !c && !q.get('v') };
   if (q.get('c') && !c) toast('Ce canal n’existe plus, ou tu n’y as pas accès.');
   const jump = q.get('m');
   history.replaceState(null, '', hashOf(S.at));
@@ -168,7 +168,6 @@ const VIEWS = {
   today: ['sun', 'Aujourd’hui', V.todayView], activity: ['at', 'Activité', V.activityView], threads: ['thread', 'Fils', V.threadsView], tasks: ['task', 'Tâches', (b) => V.tasksView(b)],
   later: ['clock', 'Plus tard', V.laterView], files: ['file', 'Fichiers', (b) => V.filesView(b)], people: ['people', 'Équipe', V.peopleView],
 };
-const TABS = [['msgs', 'Messages'], ['tasks', 'Tâches'], ['note', 'Note'], ['files', 'Fichiers'], ['pins', 'Épinglés']];
 
 function render() {
   const s = space();
@@ -261,9 +260,11 @@ function openView() {
     return;
   }
   const head = h('header', { class: 'vhead' });
-  const tabs = h('div', { class: 'vtabs', role: 'tablist' }, TABS.map(([t, l]) => h('button', { type: 'button', role: 'tab', 'aria-selected': String(S.at.tab === t), onclick: () => A.go({ channelId: c.id, tab: t }) }, l)));
+  // Un canal montre ses messages. Ses tâches, sa note, ses fichiers et ses messages épinglés s'ouvrent depuis le panneau d'infos.
+  const page = D.CHAN_PAGES.find(([t]) => t === S.at.tab);
+  const bar = page ? h('div', { class: 'backbar' }, h('button', { type: 'button', class: 'btn small ghost', onclick: () => A.go({ channelId: c.id }) }, icon('back'), 'Messages'), h('h2', null, page[1])) : null;
   const body = h('div', { class: 'body' });
-  fill(view, head, tabs, body);
+  fill(view, head, bar, body);
   const make = { msgs: () => chatView(body, c), tasks: () => V.tasksView(body, c.id), note: () => V.noteView(body, c), files: () => V.filesView(body, c.id), pins: () => V.pinsView(body, c) }[S.at.tab];
   cur = { ...(make() || {}), head };
   paintHead();
@@ -520,6 +521,14 @@ function onEvent(ev) {
       paintSide(); paintHead();
       if (JSON.stringify({ ...old, online: 0, lastSeen: 0 }) !== JSON.stringify({ ...ev.person, online: 0, lastSeen: 0 })) peopleChanged();
       if (S.at.pane?.type === 'person' && S.at.pane.uid === ev.person.uid) paintPane();
+      return;
+    }
+    case 'member': {
+      const m = space(ev.spaceId)?.members.find((x) => x.uid === ev.uid);
+      if (m) Object.assign(m, { title: ev.title, company: ev.company });
+      if (!started || ev.spaceId !== S.at.spaceId) return;
+      paintSide(); paintHead(); peopleChanged();
+      if (S.at.pane?.type === 'person' && S.at.pane.uid === ev.uid) paintPane();
       return;
     }
     case 'personGone': delete S.people[ev.uid]; if (started) { paintSide(); paintHead(); peopleChanged(); } return;

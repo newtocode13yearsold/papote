@@ -152,7 +152,7 @@ function yearPage(s, cal, redraw) {
     const cells = Array.from({ length: new Date(y, m + 1, 0).getDate() }, (_, n) => cell(new Date(y, m, n + 1)));
     cells[0].style.gridColumnStart = String((first.getDay() + 6) % 7 + 1); // la semaine commence le lundi
     return h('div', { class: 'month', role: 'group', 'aria-label': long(first) }, h('h3', null, i && m ? MONTH.format(first) : long(first)),
-      h('div', { class: 'dow', 'aria-hidden': 'true' }, [...'LMMJVSD'].map((l) => h('span', null, l))), h('div', { class: 'days' }, cells));
+      h('div', { class: 'dow', 'aria-hidden': 'true' }, [...'LMMJVSD'].map((l) => h('span', null, l))), h('div', { class: 'cells' }, cells));
   };
   // Un seul jour à la fois s'atteint avec la touche Tab ; les flèches font le reste
   const pick = (b) => { grid.querySelectorAll('[tabindex="0"]').forEach((x) => { x.tabIndex = -1; }); b.tabIndex = 0; cal.day = b.dataset.d; };
@@ -207,7 +207,7 @@ export function todayView(box) {
       live.members.length < 2 && live.code && ['people', 'Invite ton équipe', 'Choisis tes amis Papote, ou envoie un lien.', () => A.inviteDialog()],
       live.channels.filter((c) => c.kind !== 'dm').length < 3 && ['hash', 'Crée un canal pour un projet', 'Un sujet = un canal : on s’y retrouve mieux.', () => A.newChanDialog()],
       !S.tasks[s.id]?.length && ['task', 'Note ta première tâche', 'Avec une date et quelqu’un qui s’en occupe.', () => A.taskDialog({})],
-      !S.me.title && ['user', 'Dis ce que tu fais dans l’équipe', 'Ton poste s’affiche à côté de ton nom.', () => A.profileDialog()],
+      !person(S.me.uid).title && ['user', 'Dis ce que tu fais dans l’équipe', 'Ton poste s’affiche à côté de ton nom.', () => A.profileDialog(s.id)],
     ].filter(Boolean);
     // La page se redessine sans bouger : même hauteur, même mois, même bouton choisi
     const keep = [box.scrollTop, turned === true ? 0 : box.querySelector('.year')?.scrollLeft || 0, box.contains(document.activeElement) && document.activeElement.dataset.d];
