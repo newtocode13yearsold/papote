@@ -497,6 +497,7 @@ function onReady(s) {
     $('meName').textContent = me.username;
     show('app');
     refreshNotifUI();
+    checkPro();
   }
   paintAvatar($('meAvatar'), me.username, me.uid);
   // Clic sur une notification alors que Papote était fermé : #chat=... ouvre la bonne conversation
@@ -636,6 +637,8 @@ function cleanup() {
   $('chatEmpty').hidden = false;
   $('adminBox').hidden = true;
   $('adminBtn').hidden = true;
+  $('proBox').hidden = true;
+  proOffered = false;
   $('adminResetOut').hidden = true;
   $('adminResetUser').value = '';
 }
@@ -3536,6 +3539,56 @@ async function adminCreateResetLink() {
   }
 }
 $('adminResetBtn').addEventListener('click', adminCreateResetLink);
+
+// ---------- Papote Pro : proposer d'y aller à ceux qui ont un compte pro ----------
+// Les autres n'en entendent jamais parler ici.
+// On propose à chaque arrivée sur Papote, mais pas quand la page est seulement rechargée.
+let proOffered = performance.getEntriesByType('navigation')[0]?.type === 'reload';
+const proKey = () => `papote_pro_offer_${me.uid}`;
+function proWanted() { try { return localStorage.getItem(proKey()) !== 'no'; } catch { return true; } }
+function setProWanted(on) {
+  try { if (on) localStorage.removeItem(proKey()); else localStorage.setItem(proKey(), 'no'); } catch {}
+  $('proAsk').checked = on;
+}
+// En ligne, Papote Pro a sa propre adresse (relais-pro/). Papote installé : on l'ouvre à côté, pas dans la fenêtre de Papote.
+function setProLink(a) {
+  const m = /^papote\.(.+\.workers\.dev)$/.exec(location.hostname);
+  a.href = m ? `https://papote-pro.${m[1]}/pro/` : '/pro/';
+  if (isInstalled()) { a.target = '_blank'; a.rel = 'noopener'; }
+}
+async function checkPro() {
+  const { uid } = me;
+  let pro = false;
+  try {
+    const r = await fetch('/api/pro/compte', { cache: 'no-store' });
+    pro = r.ok && (await r.json()).pro;
+  } catch { /* pas de réseau : ce sera pour la prochaine fois */ }
+  if (!pro || me?.uid !== uid) return;
+  $('proBox').hidden = false;
+  setProLink($('proLink'));
+  $('proAsk').checked = proWanted();
+  // On ne dérange pas : une conversation (clic sur une notification), un appel ou une fenêtre est déjà ouvert
+  if (proOffered || !proWanted() || openChatId || call || document.querySelector('dialog[open]')) return;
+  proOffered = true;
+  openProOffer();
+}
+function openProOffer() {
+  const intro = mk('div', 'pro-offer');
+  const logo = mk('img'); logo.src = '/pro/icons/icon-192.png'; logo.alt = '';
+  intro.append(logo, mk('p', '', 'Tu as aussi un compte Papote Pro, pour travailler en équipe. Tu veux y aller ?'));
+  const never = mk('label', 'pick-row');
+  const box = mk('input'); box.type = 'checkbox';
+  box.onchange = () => setProWanted(!box.checked);
+  never.append(mk('span', 'pick-name', 'Ne plus me le proposer (ça se change dans Personnaliser)'), box);
+  const stay = mk('button', 'btn ghost small', 'Rester ici'); stay.type = 'button';
+  stay.onclick = () => groupDialog.close();
+  const go = mk('a', 'btn primary small pro-open', 'Aller sur Papote Pro');
+  setProLink(go);
+  go.onclick = () => groupDialog.close();
+  openGroupDialog('Aller sur Papote Pro ?', [intro, never], [stay, go]);
+  go.focus();
+}
+$('proAsk').addEventListener('change', () => setProWanted($('proAsk').checked));
 
 // ---------- Règles de Papote ----------
 const RULES = [

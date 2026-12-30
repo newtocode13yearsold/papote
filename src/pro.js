@@ -492,6 +492,8 @@ export class Pro extends DurableObject {
     };
   }
   person(uid) { const u = this.one('SELECT * FROM people WHERE uid = ?', uid); return u ? this.personOut(u) : null; }
+  // A-t-il un compte pro ? (profil complété : ouvrir la page une fois ne suffit pas)
+  hasAccount(uid) { return !!this.one(`SELECT 1 AS x FROM people WHERE uid = ? AND name != ''`, uid); }
   sendPerson(uid) { const p = this.person(uid); if (p) this.sendTo(this.colleagues(uid), { t: 'person', person: p }); }
   nameOf(uid) { const u = this.one('SELECT name, username FROM people WHERE uid = ?', uid); return u ? u.name || u.username : 'Quelqu’un'; }
   // Les auteurs qui ont quitté l'espace : juste leur nom et leur photo
@@ -1769,6 +1771,9 @@ export async function proRoute(request, env, url, { json, liveSession, sendBlob 
     headers.set('X-Papote-Rules', who.rulesOk ? '1' : '0');
     return pro.fetch(new Request(url.toString(), { headers }));
   }
+
+  // Papote (amis) demande si j'ai un compte pro, pour me proposer d'y aller
+  if (path === 'compte' && request.method === 'GET') return json({ pro: await pro.hasAccount(s.uid) });
 
   // Envoyer un fichier : POST /api/pro/upload?channel=...&name=...&type=...&w=...&h=...
   if (path === 'upload' && request.method === 'POST') {

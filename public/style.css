@@ -1123,6 +1123,14 @@ input[readonly] { opacity: .75; }
 .admin-bar .admin-bar-go { opacity: .7; }
 .admin-bar.hot { background: color-mix(in srgb, var(--danger) 14%, var(--panel)); color: var(--danger); }
 .admin-bar-count { padding: 2px 8px; border-radius: 999px; background: var(--danger); color: #fff; font-size: 12px; }
+/* Papote Pro : la fenêtre qui propose d'y aller, et le lien dans Personnaliser */
+.pro-offer { display: flex; align-items: center; gap: 14px; margin: 16px 0 12px; }
+.pro-offer img { width: 56px; height: 56px; flex: none; border-radius: 14px; }
+.pro-offer p { margin: 0; line-height: 1.45; }
+.btn.pro-open { text-decoration: none; }
+#proBox .pick-row { margin-top: 8px; }
+#proBox .pick-name, .pro-offer + .pick-row .pick-name { white-space: normal; }
+.pro-offer + .pick-row { padding: 8px 2px; font-weight: 400; font-size: 14px; background: none; }
 .btn.admin-open { width: 100%; text-decoration: none; display: flex; justify-content: center; }
 
 /* ---------- Pages légales, décisions de l'admin ---------- */

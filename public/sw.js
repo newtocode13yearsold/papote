@@ -2,7 +2,7 @@
 // - permet d'installer Papote comme une application (et de l'ouvrir même sans réseau)
 // - affiche les notifications (obligatoire sur téléphone Android) et ouvre la bonne conversation au clic.
 // Papote Pro (/pro/) a son propre service worker, ses caches et ses fenêtres : on n'y touche pas.
-const CACHE = 'papote-v24';
+const CACHE = 'papote-v25';
 const isPro = (url) => new URL(url).pathname.startsWith('/pro');
 const SHELL = [
   './', 'style.css', 'app.js', 'api.js', 'safety.js', 'theme-boot.js', 'manifest.webmanifest',
