@@ -4,7 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "wrangler dev --port 8787",
-    "deploy": "wrangler deploy"
+    "deploy": "wrangler deploy && wrangler deploy -c relais-pro/wrangler.jsonc"
   },
   "devDependencies": {
     "wrangler": "4.160.0"

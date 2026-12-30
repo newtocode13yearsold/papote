@@ -88,6 +88,11 @@ Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne 
 Le code : `public/pro/` (l'interface) et `src/pro.js` (le serveur, un Durable Object à part avec sa propre base).
 `src/outils.js` contient ce que les deux parties partagent. Les signalements arrivent dans le même tableau de bord admin.
 
+**Son adresse** : `https://papote-pro.<ton-compte>.workers.dev`. Deux applis à la même adresse, Chrome les prend pour une seule :
+avec Papote déjà installé, il refusait d'installer Papote Pro. `relais-pro/` est un tout petit Worker qui passe
+chaque demande au serveur de Papote (mêmes comptes, mêmes données). On s'y connecte une fois, avec le même email et le même
+mot de passe. L'ancienne adresse `/pro/` renvoie vers la nouvelle, et une nouvelle version de Papote suffit pour les deux.
+
 ## Comment ça marche
 
 Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
@@ -128,7 +133,7 @@ npx wrangler login
 npm run deploy
 ```
 
-Le site sera sur `https://papote.<ton-compte>.workers.dev`.
+Le site sera sur `https://papote.<ton-compte>.workers.dev`, et Papote Pro sur `https://papote-pro.<ton-compte>.workers.dev`.
 
 ### En option
 

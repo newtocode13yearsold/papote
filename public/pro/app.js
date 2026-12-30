@@ -104,7 +104,7 @@ function showWelcome() {
         : [h('h1', null, 'Où est-ce que tu travailles ?'), h('p', null, 'Un espace réunit une équipe, avec ses canaux, ses tâches et ses fichiers.')],
       h('div', { class: 'choices' }, h('button', { type: 'button', onclick: D.newSpaceDialog }, icon('plus'), h('strong', null, 'Créer un espace'), h('small', null, 'Pour ton équipe, ton projet, ton club')),
         h('button', { type: 'button', onclick: () => D.joinDialog() }, icon('link'), h('strong', null, 'Rejoindre un espace'), h('small', null, 'Avec le lien d’invitation qu’on t’a envoyé'))),
-    ]), h('nav', { class: 'legal' }, D.installed() ? null : h('button', { type: 'button', class: 'sublink', onclick: D.installApp }, 'Installer l’appli'), h('a', { href: '/' }, 'Papote (amis)'), h('button', { type: 'button', class: 'sublink', onclick: A.logout }, 'Se déconnecter'))));
+    ]), h('nav', { class: 'legal' }, D.installed() ? null : h('button', { type: 'button', class: 'sublink', onclick: D.installApp }, 'Installer l’appli'), h('a', { href: '/?amis' }, 'Papote (amis)'), h('button', { type: 'button', class: 'sublink', onclick: A.logout }, 'Se déconnecter'))));
 }
 // Où aller maintenant ? Profil → espace → application
 function proceed() {
@@ -188,7 +188,7 @@ function paintRail() {
     return h('button', { type: 'button', class: `sp ${s.id === S.at.spaceId ? 'on' : ''}`, 'data-color': s.color, title: s.name, 'aria-label': `${s.name}${n ? `, ${n} non lus` : ''}`, 'aria-current': s.id === S.at.spaceId ? 'true' : null, onclick: () => A.go({ spaceId: s.id, side: true }) },
       initials(s.name), n ? h('b', { class: 'badge' }, n > 99 ? '99+' : String(n)) : spaceNew(s) && s.id !== S.at.spaceId ? h('i', { class: 'new' }) : null);
   }), S.invites.map((i) => h('button', { type: 'button', class: 'sp wait', 'data-color': i.color, title: `${i.by} t’invite dans ${i.name}`, 'aria-label': `Invitation : ${i.name}`, onclick: () => D.joinDialog(i.code) }, initials(i.name), h('i', { class: 'new' }))), h('button', { type: 'button', class: 'sp add', title: 'Ajouter un espace', 'aria-label': 'Ajouter un espace', onclick: (e) => menu(e.currentTarget, [{ icon: 'plus', label: 'Créer un espace', run: D.newSpaceDialog }, { icon: 'link', label: 'Rejoindre avec un lien', run: () => D.joinDialog() }]) }, icon('plus'))),
-  h('a', { class: 'home', href: '/', title: 'Papote, pour les amis', 'aria-label': 'Aller sur Papote, pour les amis' }, icon('wave')));
+  h('a', { class: 'home', href: '/?amis', title: 'Papote, pour les amis', 'aria-label': 'Aller sur Papote, pour les amis' }, icon('wave')));
 }
 
 // ---------- La chemise : les pages et les canaux de l'espace ----------
@@ -675,7 +675,7 @@ document.addEventListener('keydown', (e) => {
 });
 
 // ---------- Démarrage ----------
-if ('serviceWorker' in navigator) {
+if ('serviceWorker' in navigator && !window.__proMoved) {
   navigator.serviceWorker.register('sw.js').catch((err) => console.warn('sw', err));
   navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.go && started) { history.pushState(null, '', `#${e.data.go}`); readHash(); } });
 }

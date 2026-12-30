@@ -1,7 +1,8 @@
 // Papote sur Cloudflare
 // - "public/" : le site (servi directement par Cloudflare, gratuit et illimité)
 // - src/index.js : le serveur (comptes, amis, messages en direct, photos)
-// - src/pro.js : le serveur de Papote Pro (la partie travail, à l'adresse /pro/)
+// - src/pro.js : le serveur de Papote Pro (la partie travail, dans public/pro/)
+// - relais-pro/ : la deuxième adresse, celle de Papote Pro (un petit Worker à part)
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "papote",

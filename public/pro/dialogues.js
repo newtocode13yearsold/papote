@@ -80,7 +80,7 @@ export function profileForm(onsaved, label, here = null) {
 }
 export function profileDialog(here = null) {
   const d = dialog({ title: 'Mon profil pro', body: [
-    h('div', { class: 'row idline' }, avatar(S.me.uid, 'l'), h('span', null, h('strong', null, `@${S.me.username}`), h('small', null, 'Ta photo, ton pseudo et ton mot de passe se changent dans ', h('a', { href: '/' }, 'Papote'), '.'))),
+    h('div', { class: 'row idline' }, avatar(S.me.uid, 'l'), h('span', null, h('strong', null, `@${S.me.username}`), h('small', null, 'Ta photo, ton pseudo et ton mot de passe se changent dans ', h('a', { href: '/?amis' }, 'Papote'), '.'))),
     profileForm(() => { d.close(); toast('Profil enregistré'); }, 'Enregistrer', here),
   ] });
 }
@@ -134,7 +134,7 @@ function notifItems() {
 }
 // ---------- L'appli : l'installer, et la recharger pour avoir la dernière version ----------
 export const installed = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-// Le navigateur propose parfois d'installer d'un clic. Sinon (iPhone, Firefox, ou Papote déjà installé : Chrome croit alors que c'est la même appli), on montre comment faire.
+// Le navigateur propose souvent d'installer d'un clic. Sinon (iPhone, Firefox, appli déjà installée…), on montre comment faire.
 export function installApp() {
   const ready = window.__proInstall;
   if (ready) { window.__proInstall = null; ready.prompt(); return; }
@@ -146,7 +146,12 @@ export function installApp() {
       : /firefox/i.test(ua) ? ['Ouvre ce lien dans Chrome ou Edge : Firefox ne sait pas installer d’applis sur ordinateur.']
         : /edg\//i.test(ua) ? ['Ouvre le menu … en haut à droite.', 'Choisis « Applications », puis « Installer ce site en tant qu’application ».']
           : ['Ouvre le menu ⋮ en haut à droite.', 'Choisis « Caster, enregistrer et partager », puis « Installer la page en tant qu’application ».'];
-  dialog({ title: 'Installer Papote Pro', cls: 'small', body: [h('ol', { class: 'howto' }, steps.map((t) => h('li', null, t))),
+  // Chrome attend un clic et une trentaine de secondes avant de proposer l'installation : le bouton arrive dès que c'est prêt
+  const now = h('div', { class: 'row', hidden: true }, btn('Installer maintenant', () => { d.close(); installApp(); }, 'main'));
+  const how = h('ol', { class: 'howto' }, steps.map((t) => h('li', null, t)));
+  const ready1 = () => { now.hidden = false; how.hidden = true; };
+  window.addEventListener('beforeinstallprompt', ready1, { once: true });
+  const d = dialog({ title: 'Installer Papote Pro', cls: 'small', body: [now, how,
     h('div', { class: 'row' }, h('input', { type: 'text', readonly: true, value: url, 'aria-label': 'Lien de Papote Pro', onfocus: (e) => e.target.select() }), btn('Copier le lien', () => copyText(url), 'main')),
     h('p', { class: 'mute' }, 'Tu l’installes une seule fois. Pour avoir les nouveautés, il suffit de recharger la page.')] });
 }
@@ -160,7 +165,7 @@ export function meMenu(anchor) {
     !installed() && { icon: 'dl', label: 'Installer l’appli', run: installApp },
     { icon: 'reload', label: 'Recharger', hint: 'dernière version', run: () => location.reload() },
     '-',
-    { icon: 'wave', label: 'Aller sur Papote (amis)', run: () => { location.href = '/'; } },
+    { icon: 'wave', label: 'Aller sur Papote (amis)', run: () => { location.href = '/?amis'; } },
     { icon: 'out', label: 'Se déconnecter', danger: true, run: A.logout },
   ]);
 }

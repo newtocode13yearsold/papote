@@ -1,0 +1,9 @@
+// L'adresse à part de Papote Pro (voir index.js). À publier après Papote : npm run deploy fait les deux.
+{
+  "$schema": "../node_modules/wrangler/config-schema.json",
+  "name": "papote-pro",
+  "main": "index.js",
+  "compatibility_date": "2026-11-01",
+  "services": [{ "binding": "PAPOTE", "service": "papote" }],
+  "observability": { "enabled": true }
+}
