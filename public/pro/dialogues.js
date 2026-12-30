@@ -451,13 +451,24 @@ export function scheduleDialog(c, words, done) {
     return ok;
   } });
 }
+// Deux sortes : on choisit parmi des réponses, ou chacun écrit la sienne
 export function pollDialog(c, q = '') {
   const ask1 = text(q, 300, { required: true, placeholder: 'On se voit quel jour ?' });
   const opts = h('div', { class: 'form' });
   const add = (focus) => { if (opts.children.length >= 10) return; const i = text('', 100, { placeholder: `Réponse ${opts.children.length + 1}`, 'aria-label': `Réponse ${opts.children.length + 1}` }); opts.append(i); if (focus) i.focus(); };
   add(); add(); add();
   const multi = h('input', { type: 'checkbox' });
-  formDialog({ title: 'Nouveau sondage', cls: 'small', save: 'Envoyer le sondage', fields: [field('Question', ask1), opts, btn('Ajouter une réponse', () => add(true), 'ghost small'), h('label', { class: 'check' }, multi, h('span', null, 'On peut choisir plusieurs réponses'))], onsave: async () => {
+  let open = false;
+  const choices = h('div', { class: 'form' }, opts, btn('Ajouter une réponse', () => add(true), 'ghost small'), h('label', { class: 'check' }, multi, h('span', null, 'On peut choisir plusieurs réponses')));
+  const free = h('p', { class: 'mute', hidden: true }, 'Chacun écrit sa propre réponse, directement sur le sondage. Tout le monde voit les réponses et qui les a écrites.');
+  const kinds = h('div', { class: 'seg', role: 'group', 'aria-label': 'Type de réponses' }, [[false, 'Réponses à choisir'], [true, 'Réponse libre']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(v === open), onclick: (e) => {
+    open = v;
+    for (const b of kinds.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
+    choices.hidden = open; free.hidden = !open;
+    ask1.placeholder = open ? 'Quel nom pour le projet ?' : 'On se voit quel jour ?';
+  } }, l)));
+  formDialog({ title: 'Nouveau sondage', cls: 'small', save: 'Envoyer le sondage', fields: [field('Question', ask1), kinds, choices, free], onsave: async () => {
+    if (open) { sendMsg(c, { poll: { q: ask1.value.trim(), open, options: [], multi: false } }); return true; }
     const options = [...new Set([...opts.children].map((i) => i.value.trim()).filter(Boolean))];
     if (options.length < 2) { toast('Il faut au moins 2 réponses différentes.'); return false; }
     sendMsg(c, { poll: { q: ask1.value.trim(), options, multi: multi.checked } });
@@ -466,13 +477,14 @@ export function pollDialog(c, q = '') {
 }
 
 // ---------- Signaler (à l'équipe de Papote) ----------
-export function reportDialog(m) {
+// a : une réponse écrite dans le sondage m
+export function reportDialog(m, a = null) {
   const reasons = [['harcelement', 'Harcèlement, insultes ou moqueries'], ['menace', 'Menace ou violence'], ['haine', 'Racisme ou haine'], ['intime', 'Photo intime ou gênante de quelqu’un'], ['enfant', 'Un enfant ou un ado est en danger'], ['autre', 'Autre chose']];
   const box = h('div', { class: 'whens' }, reasons.map(([v, l]) => h('label', { class: 'check' }, h('input', { type: 'radio', name: 'why', value: v, required: true }), h('span', null, l))));
   const note = h('textarea', { rows: '2', maxlength: '300', placeholder: 'Si tu veux ajouter quelque chose' });
-  formDialog({ title: 'Signaler ce message', cls: 'small', save: 'Signaler', fields: [box, field('Précisions', note),
-    h('p', { class: 'mute' }, `L’admin de Papote lira ce message et les 10 messages avant et après. ${nameOf(m.uid)} ne saura pas que c’est toi. La réponse arrive dans Papote.`), h('p', null, h('strong', null, 'Danger maintenant : 17 ou 112.'), ' Harcèlement : 3018. Enfant en danger : 119.')], onsave: async () => {
-    const ok = await did('report', { msgId: m.id, reason: box.querySelector(':checked').value, note: note.value });
+  formDialog({ title: a ? 'Signaler cette réponse' : 'Signaler ce message', cls: 'small', save: 'Signaler', fields: [box, field('Précisions', note),
+    h('p', { class: 'mute' }, `L’admin de Papote lira ${a ? 'cette réponse, la question' : 'ce message'} et les 10 messages avant et après. ${nameOf((a || m).uid)} ne saura pas que c’est toi. La réponse arrive dans Papote.`), h('p', null, h('strong', null, 'Danger maintenant : 17 ou 112.'), ' Harcèlement : 3018. Enfant en danger : 119.')], onsave: async () => {
+    const ok = await did('report', { msgId: m.id, answerId: a?.id, reason: box.querySelector(':checked').value, note: note.value });
     if (ok) toast('Signalement envoyé. Merci.');
     return ok;
   } });

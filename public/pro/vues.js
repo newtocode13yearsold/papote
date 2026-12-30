@@ -284,7 +284,7 @@ export function activityView(box) {
     const d = await ask('activity', { spaceId: S.at.spaceId });
     if (!d) return;
     rememberPeople(d.people);
-    const what = { mention: ['at', 't’a mentionné'], reply: ['thread', 'a répondu dans un fil'], reaction: ['smile', 'a réagi à ton message'], task: ['task', 't’a confié une tâche'], added: ['hash', 't’a ajouté à un canal'] };
+    const what = { mention: ['at', 't’a mentionné'], reply: ['thread', 'a répondu dans un fil'], reaction: ['smile', 'a réagi à ton message'], answer: ['poll', 'a répondu à ton sondage'], task: ['task', 't’a confié une tâche'], added: ['hash', 't’a ajouté à un canal'] };
     fill(box, h('div', { class: 'page narrow' }, h('h1', null, 'Activité'), d.list.length ? h('div', null, d.list.map((a) => {
       const c = a.channelId && chan(a.channelId);
       return h('button', { type: 'button', class: `act ${a.seen ? '' : 'new'}`, onclick: () => (a.kind === 'task' ? A.openTask(a.taskId) : a.msgId ? A.jump(a.channelId, a.msgId, a.kind === 'reply') : goChan(a.channelId)) },

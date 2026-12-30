@@ -14,9 +14,10 @@ export function keyed(box, items) {
   const old = box.keyed || new Map();
   const now = new Map();
   let ref = box.firstChild;
-  for (const { key, sig, make } of items) {
+  for (const { key, sig, make, fresh } of items) {
     const o = old.get(key);
     const e = o?.sig === sig ? o : { sig, el: make() };
+    if (e === o) fresh?.(o.el);
     now.set(key, e);
     if (e.el === ref) ref = ref.nextSibling; else box.insertBefore(e.el, ref);
   }
@@ -64,8 +65,77 @@ function filesOf(m) {
   ];
 }
 
-// ---------- Un message ----------
-function pollOf(m) {
+// ---------- Un sondage ----------
+// Réponse libre : chacun écrit la sienne sur la carte. Quand une réponse arrive, on ne refait que la liste (fresh),
+// pour ne pas couper celui qui est en train d'écrire.
+const SHOWN = 5; // les dernières réponses ; les autres se déplient
+const drafts = new Map(); // sondage → ce que j'ai commencé à écrire
+const redo = new Set(); // les sondages où je change ma réponse
+const unfolded = new Set();
+function openPoll(m, live, where) {
+  const key = `${where} ${m.id}`;
+  const list = h('div', { class: 'anslist' });
+  const place = h('div'); // ma réponse, ou de quoi l'écrire
+  const foot = h('small');
+  const el = h('div', { class: 'openq', 'data-q': key }, h('strong', null, m.text), list, place, foot);
+  const writing = document.activeElement?.closest('.openq')?.dataset.q === key;
+  let seen = '', kind = '';
+  const row = (a, tool) => h('div', { class: `ans ${a.uid === S.me.uid ? 'mine' : ''}` }, avatar(a.uid, 'xs'), h('div', { class: 'grow' }, h('b', null, nameOf(a.uid)), h('div', { class: 'tx' }, rich(a.text, { channel: ctx.channel }))), tool);
+  const drop = async (a, title, text) => { if (await confirmBox({ title, text, yes: 'Retirer' })) return did('dropAnswer', { msgId: m.id, answerId: a.id }); };
+  const tools = (a) => {
+    const c = chan(m.channelId);
+    return iconBtn('more', `Options de la réponse de ${nameOf(a.uid)}`, (e) => menu(e.currentTarget, [
+      { icon: 'copy', label: 'Copier la réponse', run: () => copyText(a.text, 'Réponse copiée') },
+      { icon: 'flag', label: 'Signaler…', danger: true, run: () => A.reportDialog(m, a) },
+      (m.uid === S.me.uid || (isBoss() && c?.kind !== 'dm')) && { icon: 'trash', label: 'Retirer', danger: true, run: () => drop(a, 'Retirer cette réponse ?', 'Elle disparaît du sondage pour tout le monde.') },
+    ]));
+  };
+  function form(mine) {
+    const stop = () => { redo.delete(m.id); drafts.delete(m.id); el.paint(m, true); };
+    const send = async () => {
+      const text = ta.value.trim();
+      if (!text || ok.disabled) return;
+      if (text === mine?.text) return stop();
+      ok.disabled = true;
+      if (await did('answerPoll', { msgId: m.id, text })) stop(); else ok.disabled = false;
+    };
+    const ta = h('textarea', { rows: '1', maxlength: '500', placeholder: 'Écris ta réponse', 'aria-label': 'Ta réponse', value: drafts.get(m.id) ?? mine?.text ?? '',
+      oninput: () => { grow(ta); drafts.set(m.id, ta.value); ok.disabled = !ta.value.trim(); },
+      onkeydown: (e) => {
+        if (e.key === 'Escape' && mine) { e.preventDefault(); e.stopPropagation(); stop(); }
+        if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch.matches) { e.preventDefault(); send(); }
+      } });
+    if (ta.value) setTimeout(() => grow(ta));
+    const ok = btn(mine ? 'Enregistrer' : 'Répondre', send, 'main small', { disabled: !ta.value.trim() });
+    return h('div', { class: `ansform ${mine ? 'redo' : ''}` }, ta, h('div', { class: 'row end' }, mine ? [btn('Retirer', async () => { if (await drop(mine, 'Retirer ta réponse ?', 'Tu pourras en écrire une autre.')) stop(); }, 'ghost small'), btn('Annuler', stop, 'ghost small')] : null, ok));
+  }
+  const focus = () => setTimeout(() => { const ta = place.querySelector('textarea'); if (ta) { grow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); place.scrollIntoView({ block: 'nearest' }); } });
+  // now : le même sondage, avec les dernières réponses
+  el.paint = (now, force) => {
+    m = now;
+    const c = chan(m.channelId);
+    const can = live && c && canPost(c);
+    const sig = JSON.stringify([m.poll.answers, can, unfolded.has(m.id), redo.has(m.id)]);
+    if (sig === seen && !force) return;
+    seen = sig;
+    const mine = m.poll.answers.find((a) => a.uid === S.me.uid);
+    const others = m.poll.answers.filter((a) => a !== mine);
+    const hidden = unfolded.has(m.id) || others.length <= SHOWN + 1 ? 0 : others.length - SHOWN;
+    fill(list, hidden ? h('button', { type: 'button', class: 'plainbtn moreans', onclick: () => { unfolded.add(m.id); el.paint(m); } }, `Voir les ${hidden} premières réponses`) : null, others.slice(hidden).map((a) => row(a, live ? tools(a) : null)));
+    const want = mine && !(can && redo.has(m.id)) ? `mine ${can} ${mine.text}` : can ? `form ${!!mine}` : '';
+    if (want !== kind || force) {
+      kind = want;
+      fill(place, !want ? null : want.startsWith('form') ? form(mine) : row(mine, can ? iconBtn('edit', 'Modifier ma réponse', () => { redo.add(m.id); el.paint(m); focus(); }) : null));
+    }
+    const n = m.poll.answers.length;
+    foot.textContent = n ? plural(n, 'réponse') : 'Personne n’a encore répondu';
+  };
+  el.paint(m);
+  if (writing) focus();
+  return el;
+}
+function pollOf(m, live, where) {
+  if (m.poll.open) return openPoll(m, live, where);
   const total = new Set(m.poll.votes.flat()).size;
   return h('div', { class: 'poll' }, h('strong', null, m.text), h('small', null, m.poll.multi ? 'Plusieurs réponses possibles' : 'Une seule réponse'),
     m.poll.options.map((o, i) => {
@@ -83,7 +153,9 @@ function reactionsOf(m) {
   }, e, h('b', null, String(uids.length)))),
   h('button', { type: 'button', class: 'add', title: 'Ajouter une réaction', 'aria-label': 'Ajouter une réaction', onclick: (e) => emojiPicker(e.currentTarget, (x) => did('react', { msgId: m.id, emoji: x })) }, icon('smile')));
 }
-export const msgSig = (m, extra = '') => JSON.stringify([m, extra, S.saved.has(m.id), editing === m.id, S.peopleRev, meetSig(m.meet)]);
+const msgSig = (m, extra = '') => JSON.stringify([m.poll?.open ? { ...m, poll: 0 } : m, extra, S.saved.has(m.id), editing === m.id, S.peopleRev, meetSig(m.meet)]);
+// Un message dans une liste « keyed »
+export const msgItem = (m, opts = {}) => ({ key: m.id, sig: msgSig(m, opts.compact), make: () => renderMsg(m, opts), fresh: m.poll?.open ? (el) => el.querySelector('.openq')?.paint(m) : null });
 
 // where : 'chan', 'thread', ou 'list' (recherche, activité… : on clique pour y aller)
 export function renderMsg(m, { compact = false, where = 'chan' } = {}) {
@@ -100,7 +172,7 @@ export function renderMsg(m, { compact = false, where = 'chan' } = {}) {
       compact ? null : h('header', null, h('button', { type: 'button', class: 'who', onclick: () => A.pane({ type: 'person', uid: m.uid }) }, nameOf(m.uid)),
         p.emoji ? h('span', { title: p.status }, p.emoji) : null, p.title ? h('small', { class: 'job' }, p.title) : null, h('time', { title: new Date(m.at).toLocaleString('fr-FR') }, where === 'list' ? when(m.at) : hhmm(m.at)),
         m.pinned ? h('small', { class: 'tag' }, icon('pin'), 'Épinglé') : null, S.saved.has(m.id) ? h('small', { class: 'tag' }, icon('save'), 'Gardé') : null),
-      editing === m.id ? editor(m) : m.poll ? pollOf(m) : m.meet ? meetCard(m) : m.text ? h('div', { class: `tx ${onlyEmoji(m.text) ? 'big' : ''}` }, rich(m.text, ctx)) : null,
+      editing === m.id ? editor(m) : m.poll ? pollOf(m, live, where) : m.meet ? meetCard(m) : m.text ? h('div', { class: `tx ${onlyEmoji(m.text) ? 'big' : ''}` }, rich(m.text, ctx)) : null,
       m.editedAt && editing !== m.id ? h('small', { class: 'mute' }, '(modifié)') : null,
       filesOf(m),
       m.failed ? h('p', { class: 'fail' }, `${m.failed} `, h('button', { type: 'button', onclick: () => resend(m) }, 'Renvoyer'), ' ', h('button', { type: 'button', onclick: () => A.dropLocal(m) }, 'Abandonner')) : null,
@@ -204,7 +276,7 @@ export async function sendMsg(c, { text = '', parentId = null, files = [], poll 
   const m = {
     id: newId(), seq: Number.MAX_SAFE_INTEGER, channelId: c.id, uid: S.me.uid, kind: poll ? 'poll' : 'text', text: poll ? poll.q : text, at: Date.now(), parentId, replies: 0, repliers: [],
     mentions: [], reactions: {}, files: files.map((f) => ({ ...f, channelId: c.id })), pending: true, raw: { text, files: files.map((f) => f.id), poll },
-    ...(poll ? { poll: { options: poll.options, multi: poll.multi, votes: poll.options.map(() => []) } } : {}),
+    ...(poll ? { poll: { ...poll, votes: poll.options.map(() => []), answers: [] } } : {}),
   };
   A.addMsg(m);
   A.toBottom(parentId);
@@ -241,7 +313,7 @@ function upload(c, file, onprogress) {
 const COMMANDS = [
   ['tache', 'Créer une tâche', 'titre', (c, a) => A.taskDialog({ title: a, channelId: c.kind === 'dm' ? null : c.id })],
   ['rappel', 'Me rappeler quelque chose', 'appeler le client', (c, a) => A.remindDialog(null, a)],
-  ['sondage', 'Poser une question avec des réponses', '', (c, a) => A.pollDialog(c, a)],
+  ['sondage', 'Poser une question à tout le monde', 'question', (c, a) => A.pollDialog(c, a)],
   ['reunion', 'Lancer la réunion, ou en prévoir une avec un titre', 'titre', (c, a) => (a ? A.meetDialog({ channelId: c.id, title: a }) : A.joinHuddle(c.id))],
   ['statut', 'Changer mon statut', '', () => A.statusDialog()],
   ['sujet', 'Changer le sujet du canal', 'nouveau sujet', (c, a) => (c.kind === 'dm' ? toast('Un message direct n’a pas de sujet.') : did('editChan', { channelId: c.id, topic: a }))],
@@ -432,12 +504,12 @@ export function paintThread() {
   const near = t.box.scrollHeight - t.box.scrollTop - t.box.clientHeight < 120;
   let prev = null;
   keyed(t.box, [
-    { key: t.root.id, sig: msgSig(t.root), make: () => renderMsg(t.root, { where: 'thread' }) },
+    msgItem(t.root, { where: 'thread' }),
     { key: 'line', sig: String(t.list.length), make: () => h('p', { class: 'day' }, t.list.length ? plural(t.list.length, 'réponse') : 'Pas encore de réponse') },
     ...t.list.map((m) => {
       const compact = !!prev && prev.uid === m.uid && m.at - prev.at < 3e5;
       prev = m;
-      return { key: m.id, sig: msgSig(m, compact), make: () => renderMsg(m, { compact, where: 'thread' }) };
+      return msgItem(m, { compact, where: 'thread' });
     }),
   ]);
   if (near) t.box.scrollTop = t.box.scrollHeight;

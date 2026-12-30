@@ -16,6 +16,7 @@ import {
 
 const PAGE = 50;                 // messages chargés à la fois
 const TEXT_MAX = 10000;
+const ANSWER_MAX = 500; // une réponse écrite dans un sondage
 const NOTE_MAX = 60000;
 const FILES_MAX = 10;            // fichiers par message
 const SPACES_MAX = 20;           // espaces par personne
@@ -142,6 +143,9 @@ export class Pro extends DurableObject {
     s.exec(`CREATE INDEX IF NOT EXISTS follows_uid ON follows(uid)`);
     s.exec(`CREATE TABLE IF NOT EXISTS reactions (msg_id TEXT NOT NULL, uid TEXT NOT NULL, emoji TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (msg_id, uid, emoji))`);
     s.exec(`CREATE TABLE IF NOT EXISTS votes (msg_id TEXT NOT NULL, uid TEXT NOT NULL, opt INTEGER NOT NULL, PRIMARY KEY (msg_id, uid, opt))`);
+    // Sondage à réponse libre : chacun écrit la sienne, une par personne
+    s.exec(`CREATE TABLE IF NOT EXISTS poll_answers (id TEXT PRIMARY KEY, msg_id TEXT NOT NULL, uid TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (msg_id, uid))`);
+    s.exec(`CREATE INDEX IF NOT EXISTS poll_answers_uid ON poll_answers(uid)`);
     s.exec(`CREATE TABLE IF NOT EXISTS files (
       id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, uid TEXT NOT NULL, msg_id TEXT, name TEXT NOT NULL, type TEXT NOT NULL,
       size INTEGER NOT NULL, w INTEGER, h INTEGER, at INTEGER NOT NULL
@@ -294,9 +298,11 @@ export class Pro extends DurableObject {
     // Aussi ses messages dans les espaces qu'il avait déjà quittés
     for (const r of this.all('SELECT * FROM messages WHERE uid = ? AND deleted = 0', uid)) this.wipe(r);
     for (const f of this.all('SELECT * FROM files WHERE uid = ?', uid)) this.dropFile(f);
-    for (const t of ['push_subs', 'follows', 'reactions', 'votes', 'activity', 'saved', 'reminders', 'scheduled', 'channel_members', 'meet_answers']) {
+    const answered = this.all('SELECT m.id, m.channel_id FROM poll_answers a JOIN messages m ON m.id = a.msg_id WHERE a.uid = ?', uid);
+    for (const t of ['push_subs', 'follows', 'reactions', 'votes', 'poll_answers', 'activity', 'saved', 'reminders', 'scheduled', 'channel_members', 'meet_answers']) {
       this.run(`DELETE FROM ${t} WHERE uid = ?`, uid);
     }
+    for (const r of answered) this.sendUpdate(r);
     this.run('DELETE FROM activity WHERE actor = ?', uid);
     this.dropInvites('uid = ? OR by_uid = ?', uid, uid);
     this.run('UPDATE tasks SET created_by = NULL WHERE created_by = ?', uid);
@@ -329,6 +335,7 @@ export class Pro extends DurableObject {
       })),
       reactions: this.all('SELECT msg_id AS message, emoji FROM reactions WHERE uid = ?', uid),
       votes: this.all('SELECT msg_id AS message, opt AS reponse FROM votes WHERE uid = ?', uid),
+      reponses_ecrites_aux_sondages: this.all('SELECT a.text, a.at, m.text AS q, m.channel_id FROM poll_answers a JOIN messages m ON m.id = a.msg_id WHERE a.uid = ?', uid).map((a) => ({ question: a.q, canal: chan(a.channel_id), ma_reponse: a.text, le: D(a.at) })),
       messages_gardes: this.all('SELECT msg_id AS message FROM saved WHERE uid = ?', uid).map((x) => x.message),
       rappels: this.all('SELECT text, at FROM reminders WHERE uid = ?', uid).map((r) => ({ texte: r.text, pour_le: D(r.at) })),
       messages_programmes: this.all('SELECT text, at, channel_id FROM scheduled WHERE uid = ?', uid).map((r) => ({ canal: chan(r.channel_id), texte: r.text, pour_le: D(r.at) })),
@@ -355,13 +362,15 @@ export class Pro extends DurableObject {
   reportState(ids) {
     const out = {};
     for (const id of ids) {
-      const m = this.one('SELECT deleted FROM messages WHERE id = ?', id);
+      const m = this.one('SELECT deleted FROM messages WHERE id = ?', id) || this.one('SELECT 0 AS deleted FROM poll_answers WHERE id = ?', id);
       const kept = this.all('SELECT e.file_id, f.id FROM evidence e LEFT JOIN files f ON f.id = e.file_id WHERE e.msg_id = ?', id);
       out[id] = { gone: !m || !!m.deleted, kept: kept.length > 0, canDrop: kept.some((k) => !k.id) };
     }
     return out;
   }
   adminWipe(id) {
+    const a = this.one('SELECT * FROM poll_answers WHERE id = ?', id);
+    if (a) { this.wipeAnswer(a); return { from: a.uid, at: a.at }; }
     const r = this.one('SELECT * FROM messages WHERE id = ? AND deleted = 0', id);
     if (!r) return null;
     this.wipe(r);
@@ -489,7 +498,7 @@ export class Pro extends DurableObject {
   strangers(uid, msgs) {
     const known = new Set(this.colleagues(uid));
     const out = {};
-    for (const m of msgs) {
+    for (const m of msgs.flatMap((x) => [x, ...(x.poll?.answers || [])])) {
       if (known.has(m.uid) || out[m.uid]) continue;
       const u = this.one('SELECT uid, username, name, avatar FROM people WHERE uid = ?', m.uid);
       if (u) out[u.uid] = { uid: u.uid, username: u.username, name: u.name || u.username, avatar: u.avatar, left: true };
@@ -670,7 +679,7 @@ export class Pro extends DurableObject {
   }
   deleteChan(id) {
     for (const f of this.all('SELECT * FROM files WHERE channel_id = ?', id)) this.dropFile(f);
-    for (const t of ['follows', 'reactions', 'votes', 'saved']) this.run(`DELETE FROM ${t} WHERE msg_id IN (SELECT id FROM messages WHERE channel_id = ?)`, id);
+    for (const t of ['follows', 'reactions', 'votes', 'poll_answers', 'saved']) this.run(`DELETE FROM ${t} WHERE msg_id IN (SELECT id FROM messages WHERE channel_id = ?)`, id);
     for (const t of ['messages', 'channel_members', 'activity', 'scheduled']) this.run(`DELETE FROM ${t} WHERE channel_id = ?`, id);
     this.run('DELETE FROM meet_answers WHERE meet_id IN (SELECT id FROM meets WHERE channel_id = ?)', id);
     this.run('DELETE FROM meets WHERE channel_id = ?', id);
@@ -691,6 +700,7 @@ export class Pro extends DurableObject {
     const IN = 'IN (SELECT value FROM json_each(?))';
     const reacts = group(`SELECT msg_id, uid, emoji FROM reactions WHERE msg_id ${IN} ORDER BY at`);
     const votes = group(`SELECT msg_id, uid, opt FROM votes WHERE msg_id ${IN}`);
+    const answers = group(`SELECT id, msg_id, uid, text, at FROM poll_answers WHERE msg_id ${IN} ORDER BY at, id`);
     const files = group(`SELECT * FROM files WHERE msg_id ${IN} ORDER BY at`);
     const repliers = group(`SELECT parent_id AS msg_id, uid, MAX(seq) AS s FROM messages WHERE parent_id ${IN} AND deleted = 0 GROUP BY parent_id, uid ORDER BY s`);
     return rows.map((r) => {
@@ -704,6 +714,7 @@ export class Pro extends DurableObject {
       if (r.kind === 'poll' && !r.deleted) {
         const d = JSON.parse(r.data);
         o.poll = { ...d, votes: d.options.map((_, i) => (votes.get(r.id) || []).filter((v) => v.opt === i).map((v) => v.uid)) };
+        if (d.open) o.poll.answers = (answers.get(r.id) || []).map((a) => ({ id: a.id, uid: a.uid, text: a.text, at: a.at }));
       }
       if (r.kind === 'meet' && !r.deleted) {
         const m = this.one('SELECT * FROM meets WHERE id = ?', JSON.parse(r.data).id);
@@ -758,10 +769,11 @@ export class Pro extends DurableObject {
     }
     let data = null;
     if (poll) {
-      const options = (Array.isArray(poll.options) ? poll.options : []).map((o) => line(o, 100)).filter(Boolean).slice(0, 10);
+      const open = poll.open === true; // chacun écrit sa réponse, au lieu d'en choisir une
+      const options = open ? [] : (Array.isArray(poll.options) ? poll.options : []).map((o) => line(o, 100)).filter(Boolean).slice(0, 10);
       text = line(poll.q, 300);
-      must(text && options.length >= 2, 'invalid');
-      data = JSON.stringify({ options, multi: !!poll.multi });
+      must(text && (open || options.length >= 2), 'invalid');
+      data = JSON.stringify(open ? { open, options, multi: false } : { options, multi: !!poll.multi });
     }
     if (meet) data = JSON.stringify({ id: meet.id });
     must(text || attached.length, 'empty');
@@ -813,12 +825,22 @@ export class Pro extends DurableObject {
     });
     return out;
   }
+  // Retirer une réponse écrite dans un sondage
+  wipeAnswer(a) {
+    this.run('DELETE FROM poll_answers WHERE id = ?', a.id);
+    const r = this.one('SELECT * FROM messages WHERE id = ?', a.msg_id);
+    if (!r) return;
+    this.run(`DELETE FROM activity WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, r.id, a.uid);
+    this.sendUpdate(r);
+    const c = this.one('SELECT space_id FROM channels WHERE id = ?', r.channel_id);
+    if (c) this.sendActivity(r.uid, c.space_id);
+  }
   // Effacer un message : le texte et les fichiers partent, les réponses du fil restent
   wipe(r) {
     if (r.deleted) return;
     for (const f of this.all('SELECT * FROM files WHERE msg_id = ?', r.id)) this.dropFile(f);
     const told = this.all('SELECT DISTINCT uid, space_id FROM activity WHERE msg_id = ? AND seen = 0', r.id);
-    for (const t of ['reactions', 'votes', 'saved', 'activity']) this.run(`DELETE FROM ${t} WHERE msg_id = ?`, r.id);
+    for (const t of ['reactions', 'votes', 'poll_answers', 'saved', 'activity']) this.run(`DELETE FROM ${t} WHERE msg_id = ?`, r.id);
     this.run(`UPDATE messages SET deleted = 1, text = '', norm = '', data = NULL, mentions = NULL, pinned_at = NULL, pinned_by = NULL WHERE id = ?`, r.id);
     if (r.parent_id) {
       this.run('UPDATE messages SET replies = MAX(0, replies - 1) WHERE id = ?', r.parent_id);
@@ -1397,6 +1419,33 @@ const OPS = {
     if (!had) this.run('INSERT INTO votes (msg_id, uid, opt) VALUES (?, ?, ?)', r.id, uid, opt);
     this.sendUpdate(r);
   },
+  // Sondage à réponse libre : écrire ma réponse, ou la changer
+  answerPoll(uid, { msgId, text }) {
+    const { r, c } = this.msg(uid, msgId, true);
+    must(r.kind === 'poll' && JSON.parse(r.data).open, 'invalid');
+    must(!c.archived_at, 'archived');
+    text = typeof text === 'string' ? text.trim().replace(/\n{3,}/g, '\n\n') : '';
+    must(text, 'empty');
+    must(text.length <= ANSWER_MAX, 'too-long');
+    must(this.hit(`send:${uid}`, 90, MIN), 'too-many');
+    const had = this.one('SELECT id FROM poll_answers WHERE msg_id = ? AND uid = ?', r.id, uid);
+    if (had) {
+      this.run('UPDATE poll_answers SET text = ? WHERE id = ?', text, had.id);
+      this.run(`UPDATE activity SET text = ? WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, cut(text, 200), r.id, uid);
+    } else {
+      this.run('INSERT INTO poll_answers (id, msg_id, uid, text, at) VALUES (?, ?, ?, ?, ?)', randomId(20), r.id, uid, text, Date.now());
+      if (r.uid !== uid && this.chanUids(c.id).includes(r.uid)) this.addActivity(r.uid, { spaceId: c.space_id, kind: 'answer', actor: uid, channelId: c.id, msgId: r.id, text });
+    }
+    this.sendUpdate(r);
+  },
+  // Retirer une réponse : la sienne, celles de sa question, ou toutes pour un admin de l'espace (comme pour un message)
+  dropAnswer(uid, { msgId, answerId }) {
+    const { r, c } = this.msg(uid, msgId, true);
+    const a = this.one('SELECT * FROM poll_answers WHERE id = ? AND msg_id = ?', String(answerId), r.id);
+    must(a, 'not-found');
+    must(a.uid === uid || r.uid === uid || (c.boss && c.kind !== 'dm'), 'refused');
+    this.wipeAnswer(a);
+  },
   pinMsg(uid, { msgId, pinned }) {
     const { r, c } = this.msg(uid, msgId, true);
     must(r.kind !== 'system', 'invalid');
@@ -1576,9 +1625,12 @@ const OPS = {
   },
 
   // ----- Signaler à l'équipe de Papote (mêmes règles que Papote) -----
-  async report(uid, { msgId, reason, note }) {
+  // answerId : ce n'est pas le message qu'on signale, mais une réponse écrite dans ce sondage
+  async report(uid, { msgId, answerId, reason, note }) {
     const { r, c } = this.msg(uid, msgId);
-    must(REASONS.includes(reason) && r.uid !== uid && r.kind !== 'system', 'invalid');
+    const a = answerId == null ? null : this.one('SELECT * FROM poll_answers WHERE id = ? AND msg_id = ?', String(answerId), r.id);
+    must(answerId == null || a, 'not-found');
+    must(REASONS.includes(reason) && (a || r).uid !== uid && r.kind !== 'system', 'invalid');
     must(this.hit(`report:${uid}`, 30, HOUR), 'too-many');
     const files = (id) => this.all('SELECT * FROM files WHERE msg_id = ?', id);
     // L'admin voit le texte et les 10 messages avant et après, jamais les fichiers (juste leur nombre)
@@ -1587,9 +1639,9 @@ const OPS = {
       `SELECT * FROM messages WHERE channel_id = ? AND deleted = 0 AND kind != 'system' AND parent_id IS ? AND seq ${cmp} ? ORDER BY seq ${order} LIMIT ${n}`, c.id, r.parent_id, r.seq,
     );
     const context = [...near('<', 'DESC', 10).reverse(), ...near('>=', 'ASC', 11)].map((m) => ({ id: m.id, who: this.one('SELECT username FROM people WHERE uid = ?', m.uid)?.username || 'compte supprimé', text: show(m).slice(0, 500), at: m.at, media: false }));
-    for (const f of files(r.id)) this.run('INSERT OR IGNORE INTO evidence (file_id, channel_id, msg_id, at) VALUES (?, ?, ?, ?)', f.id, c.id, r.id, Date.now());
+    if (!a) for (const f of files(r.id)) this.run('INSERT OR IGNORE INTO evidence (file_id, channel_id, msg_id, at) VALUES (?, ?, ?, ?)', f.id, c.id, r.id, Date.now());
     return this.env.PAPOTE.getByName('main').proReport({
-      reporter: uid, msgId: r.id, channelId: c.id, author: r.uid, reason, note: String(note || ''), snapshot: show(r), context,
+      reporter: uid, msgId: (a || r).id, channelId: c.id, author: (a || r).uid, reason, note: String(note || ''), snapshot: a ? `[Réponse au sondage « ${r.text} »] ${a.text}` : show(r), context,
     });
   },
 

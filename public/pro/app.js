@@ -2,7 +2,7 @@
 import { api } from '../api.js';
 import { S, A, ask, did, space, chan, person, nameOf, avatar, canPost, chanName, chanLabel, dmOthers, rememberPeople, logoOf } from './etat.js';
 import { h, put, fill, $, icon, iconBtn, btn, toast, menu, closePop, dayName, plural } from './outils.js';
-import { renderMsg, keyed, msgSig, composer, openThread, paintThread } from './messages.js';
+import { msgItem, keyed, composer, openThread, paintThread } from './messages.js';
 import * as V from './vues.js';
 import * as D from './dialogues.js';
 import { meetDialog, meetChanged, meetOpen, openMeet } from './agenda.js';
@@ -329,7 +329,7 @@ function chatView(body, c) {
       if (mark != null && !marked && x.seq > mark && x.uid !== S.me.uid) { marked = true; items.push({ key: 'new', sig: '', make: () => h('p', { class: 'day fresh', id: 'fresh' }, 'Nouveaux messages') }); prev = null; }
       const compact = !!prev && prev.uid === x.uid && prev.kind !== 'system' && x.kind !== 'system' && !prev.deleted && !x.deleted && x.at - prev.at < 3e5 && !x.pinned && !S.saved.has(x.id);
       prev = x;
-      items.push({ key: x.id, sig: msgSig(x, compact), make: () => renderMsg(x, { compact }) });
+      items.push(msgItem(x, { compact }));
     }
     keyed(box, items);
     if (light) { const el = box.querySelector(`[data-id="${light}"]`); if (el) { light = null; stick = false; el.scrollIntoView({ block: 'center' }); el.classList.add('flash'); setTimeout(() => el.classList.remove('flash'), 2500); } }

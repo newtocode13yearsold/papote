@@ -77,7 +77,8 @@ Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne 
 - **Espaces de travail** : un par équipe, chacun avec sa couleur et son logo. On invite ses amis Papote en un clic
   (l'invitation arrive dans la conversation Papote), ou n'importe qui avec un lien. Rôles : propriétaire, admin, membre.
 - **Canaux** ouverts ou privés, **messages directs** à 9 maximum, favoris, sourdine par canal.
-- **Fils** de réponses, @mentions (`@canal`, `@ici`), réactions, sondages, fichiers, messages épinglés, gardés ou programmés.
+- **Fils** de réponses, @mentions (`@canal`, `@ici`), réactions, fichiers, messages épinglés, gardés ou programmés.
+- **Sondages** : on choisit parmi des réponses, ou chacun écrit la sienne directement sur la carte (« Réponse libre »).
 - **Tâches** : tableau « À faire / En cours / Fini », avec une personne, une date, une priorité et des étapes à cocher.
   On filtre par personne. Un message peut devenir une tâche.
 - **Note partagée** dans chaque canal, **rappels**, recherche (Ctrl+K), page « Aujourd'hui »
