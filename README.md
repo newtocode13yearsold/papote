@@ -74,14 +74,16 @@ avec un profil en plus : nom complet, poste, entreprise, téléphone, horaires e
 Le poste et l'entreprise peuvent être différents dans chaque espace.
 Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne se mélangent pas.
 
-- **Espaces de travail** : un par équipe, chacun avec sa couleur. On invite ses amis Papote en un clic
+- **Espaces de travail** : un par équipe, chacun avec sa couleur et son logo. On invite ses amis Papote en un clic
   (l'invitation arrive dans la conversation Papote), ou n'importe qui avec un lien. Rôles : propriétaire, admin, membre.
 - **Canaux** ouverts ou privés, **messages directs** à 9 maximum, favoris, sourdine par canal.
 - **Fils** de réponses, @mentions (`@canal`, `@ici`), réactions, sondages, fichiers, messages épinglés, gardés ou programmés.
-- **Tâches** : tableau « À faire / En cours / Fini », avec une personne, une date et une priorité. Un message peut devenir une tâche.
+- **Tâches** : tableau « À faire / En cours / Fini », avec une personne, une date, une priorité et des étapes à cocher.
+  On filtre par personne. Un message peut devenir une tâche.
 - **Note partagée** dans chaque canal, **rappels**, recherche (Ctrl+K), page « Aujourd'hui »
-  avec le calendrier de l'équipe sur 12 mois.
-- **Réunions** audio, vidéo et partage d'écran, à 8 maximum.
+  avec les réunions, les messages à lire, mes tâches, puis le calendrier de l'équipe sur 12 mois.
+- **Réunions** audio, vidéo et partage d'écran, à 8 maximum. On peut les **prévoir** (une fois, tous les jours de travail
+  ou chaque semaine) : le canal reçoit l'invitation, chacun dit s'il vient, et un rappel part 10 minutes avant.
 - **Statut**, pause des notifications, et pas de notification hors des horaires de travail (si on veut).
 - Commandes : `/tache`, `/rappel`, `/sondage`, `/reunion`, `/statut`, `/sujet`, `/inviter`.
 

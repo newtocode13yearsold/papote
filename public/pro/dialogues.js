@@ -1,10 +1,11 @@
 // Les fenêtres de Papote Pro : profil, statut, invitations, réglages de l'espace, canaux, rappels, recherche…
 // et les panneaux de droite (infos du canal, profil d'une personne).
 import { api } from '../api.js';
-import { S, A, ask, did, chan, space, person, nameOf, avatar, face, isBoss, canPost, chanName, chanLabel, dmOthers, rememberPeople, errorText } from './etat.js';
+import { S, A, ask, did, chan, space, person, nameOf, avatar, face, isBoss, canPost, chanName, chanLabel, dmOthers, rememberPeople, errorText, logoOf } from './etat.js';
 import { h, put, fill, icon, iconBtn, btn, when, toast, menu, dialog, confirmBox, field, emojiPicker, copyText, plain, plural, localClock, minToTime, timeToMin, isoDay, dayStart } from './outils.js';
 import { sendMsg, renderMsg } from './messages.js';
-import { workText, openDm } from './vues.js';
+import { workText, openDm, loadTasks } from './vues.js';
+import { meetsOf, meetEnd, openMeet } from './agenda.js';
 
 const submitBtn = (label) => h('button', { class: 'btn main', type: 'submit' }, label);
 // Un formulaire dans une fenêtre. onsave renvoie true quand c'est bon (la fenêtre se ferme).
@@ -259,6 +260,33 @@ export function joinDialog(code) {
   };
   if (code) look(code); else start();
 }
+// Le logo de l'espace : réduit ici, puis enregistré tout de suite
+async function smallImage(file) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image();
+    img.src = url;
+    await img.decode();
+    const w = img.naturalWidth || 192, hh = img.naturalHeight || 192, k = Math.min(1, 192 / Math.max(w, hh));
+    const canvas = h('canvas', { width: Math.max(1, Math.round(w * k)), height: Math.max(1, Math.round(hh * k)) });
+    canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+    return await new Promise((ok) => canvas.toBlob(ok, 'image/png'));
+  } finally { URL.revokeObjectURL(url); }
+}
+function logoField(id) {
+  const box = h('div', { class: 'row wrap' });
+  const paint = (logo = space(id).logo) => fill(box, h('span', { class: 'spdemo' }, logoOf({ ...space(id), logo })), btn(logo ? 'Changer l’image' : 'Choisir une image', () => input.click(), 'ghost small'), logo ? btn('Retirer', async () => { if (await did('dropLogo', { spaceId: id })) paint(null); }, 'ghost small') : null);
+  const input = h('input', { type: 'file', accept: 'image/*', hidden: true, onchange: async () => {
+    const file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    let blob;
+    try { blob = await smallImage(file); } catch { return toast('Cette image ne s’ouvre pas. Essaie un fichier PNG ou JPG.'); }
+    try { paint((await api.postImage(`/api/pro/logo/${id}`, blob)).logo); toast('Logo enregistré'); } catch (err) { toast(errorText(err)); }
+  } });
+  paint();
+  return h('div', { class: 'field' }, h('span', null, 'Logo'), box, input);
+}
 export function spaceDialog(tab = 'infos') {
   const s = space();
   const boss = isBoss(s);
@@ -286,7 +314,7 @@ export function spaceDialog(tab = 'infos') {
     const color = colorPick(cur.color);
     const invite = h('select', { disabled: !boss }, [['all', 'Tous les membres'], ['admins', 'Seulement les admins'], ['off', 'Personne (invitations fermées)']].map(([v, l]) => h('option', { value: v, selected: v === cur.invite }, l)));
     fill(body, h('form', { class: 'form', onsubmit: async (e) => { e.preventDefault(); if (await did('editSpace', { spaceId: s.id, name: name.value, about: about.value, color: color.get(), invite: invite.value })) { d.close(); toast('Espace enregistré'); } } },
-      field('Nom', name), field('Description', about), boss ? h('div', { class: 'field' }, h('span', null, 'Couleur de la chemise'), color.box) : null, field('Qui peut inviter', invite), boss ? h('div', { class: 'row end' }, submitBtn('Enregistrer')) : null),
+      boss ? logoField(s.id) : null, field('Nom', name), field('Description', about), boss ? h('div', { class: 'field' }, h('span', null, 'Couleur de la chemise'), color.box) : null, field('Qui peut inviter', invite), boss ? h('div', { class: 'row end' }, submitBtn('Enregistrer')) : null),
     h('hr'), h('div', { class: 'row wrap' },
       btn('Quitter l’espace', async () => { if (await confirmBox({ title: `Quitter ${s.name} ?`, text: 'Tu ne verras plus ses canaux. Il faudra une nouvelle invitation pour revenir.', yes: 'Quitter' }) && await did('leaveSpace', { spaceId: s.id })) d.close(); }, 'ghost danger'),
       cur.role === 'owner' ? btn('Supprimer l’espace…', () => {
@@ -459,7 +487,7 @@ export function searchDialog(start = '', channelId = null) {
   const where = h('select', { 'aria-label': 'Où' }, h('option', { value: '' }, 'Partout'), s.channels.filter((c) => c.joined || c.kind === 'public').map((c) => h('option', { value: c.id, selected: c.id === channelId }, chanLabel(c))));
   const withFile = h('input', { type: 'checkbox' });
   const filters = h('div', { class: 'row wrap filters', hidden: true }, from, where, h('label', { class: 'check' }, withFile, h('span', null, 'Avec un fichier')));
-  const input = h('input', { type: 'search', value: start, placeholder: 'Un canal, une personne, ou un mot dans les messages', 'aria-label': 'Chercher', maxlength: '100' });
+  const input = h('input', { type: 'search', value: start, placeholder: 'Un canal, une personne, une tâche, ou un mot dans les messages', 'aria-label': 'Chercher', maxlength: '100' });
   const d = dialog({ title: `Chercher dans ${s.name}`, cls: 'search', body: [input, filters, out] });
   const options = () => [...out.querySelectorAll('button.line')];
   const mark = () => options().forEach((b, i) => { b.classList.toggle('on', i === pick); if (i === pick) b.scrollIntoView({ block: 'nearest' }); });
@@ -469,9 +497,13 @@ export function searchDialog(start = '', channelId = null) {
     const q = plain(input.value.trim());
     const chans = space(s.id).channels.filter((c) => (c.joined || c.kind === 'public') && plain(chanName(c)).includes(q) && (c.kind !== 'dm' || c.lastAt)).sort((a, b) => b.mentions - a.mentions || (b.unread > 0) - (a.unread > 0) || b.lastAt - a.lastAt).slice(0, 7);
     const folk = q ? s.members.map((m) => person(m.uid)).filter((p) => plain(`${p.name} ${p.username} ${p.title}`).includes(q)).slice(0, 5) : [];
+    const todo = q ? (S.tasks[s.id] || []).filter((t) => plain(t.title).includes(q)).sort((a, b) => (a.state === 'done') - (b.state === 'done')).slice(0, 4) : [];
+    const meets = q ? meetsOf(space(s.id)).filter((m) => plain(m.title).includes(q) && meetEnd(m) > Date.now()).slice(0, 3) : [];
+    const row = (ic, label, hint, go) => h('button', { type: 'button', class: 'line', onclick: () => { d.close(); go(); } }, icon(ic), h('span', { class: 'grow' }, label), h('small', null, hint));
     fill(out, q ? h('button', { type: 'button', class: 'line', onclick: find }, icon('search'), h('span', { class: 'grow' }, 'Chercher ', h('b', null, `« ${input.value.trim()} »`), ' dans les messages'), h('kbd', null, 'Entrée')) : h('p', { class: 'mute' }, 'Récents'),
       chans.map((c) => h('button', { type: 'button', class: 'line', onclick: () => { d.close(); A.go({ view: 'chan', channelId: c.id }); } }, c.kind === 'dm' ? avatar(dmOthers(c)[0] || S.me.uid, 'xs', true) : icon(c.kind === 'private' ? 'lock' : 'hash'), h('span', { class: 'grow' }, chanName(c)), c.unread ? h('small', null, `${c.unread} non lus`) : null)),
-      folk.map((p) => h('button', { type: 'button', class: 'line', onclick: () => { d.close(); A.pane({ type: 'person', uid: p.uid }); } }, avatar(p.uid, 'xs', true), h('span', { class: 'grow' }, p.name), h('small', null, p.title || `@${p.username}`))));
+      folk.map((p) => h('button', { type: 'button', class: 'line', onclick: () => { d.close(); A.pane({ type: 'person', uid: p.uid }); } }, avatar(p.uid, 'xs', true), h('span', { class: 'grow' }, p.name), h('small', null, p.title || `@${p.username}`))),
+      meets.map((m) => row('cal', m.title, when(m.at), () => openMeet(m.id))), todo.map((t) => row('task', t.title, { todo: 'À faire', doing: 'En cours', done: 'Fini' }[t.state], () => A.taskDialog({ task: t }))));
     // Une personne ou un canal qui porte exactement ce nom passe avant la recherche dans les messages
     const exact = options().findIndex((b, i) => i && plain(b.querySelector('.grow').textContent).startsWith(q) && q);
     if (exact > 0) pick = exact;
@@ -497,6 +529,7 @@ export function searchDialog(start = '', channelId = null) {
     if (e.key === 'Enter') { e.preventDefault(); if (mode === 'find') find(); else list[pick]?.click(); }
   });
   for (const el of [from, where, withFile]) el.addEventListener('change', find);
+  if (!S.tasks[s.id]) loadTasks(s.id).then(() => { if (mode === 'go') paintGo(); });
   if (channelId) { filters.hidden = false; mode = 'find'; fill(out, h('p', { class: 'mute' }, `Écris un mot pour chercher dans ${chanLabel(chan(channelId))}.`)); } else paintGo();
   input.focus();
 }

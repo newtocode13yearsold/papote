@@ -21,6 +21,9 @@ const FILES_MAX = 10;            // fichiers par message
 const SPACES_MAX = 20;           // espaces par personne
 const MEMBERS_MAX = 200;         // personnes par espace
 const CHANNELS_MAX = 300;        // canaux par espace (sans compter les messages directs)
+const MEET_SOON = 10 * MIN;      // on prévient avant une réunion prévue
+const LOGO_MAX = 300 * 1024;     // logo d'un espace (déjà réduit par le navigateur)
+const STEPS_MAX = 30;            // étapes dans une tâche
 const HUDDLE_MAX = 8;            // réunion : chacun envoie son image à chacun, au-delà ça rame
 const KEEP_EVIDENCE = 365 * DAY; // fichier d'un message signalé (pareil que Papote)
 const RANK = { member: 0, admin: 1, owner: 2 };
@@ -46,6 +49,21 @@ function localTime(tz, at = Date.now()) {
     timeZone: tz || 'Europe/Paris', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
   }).formatToParts(at).map((x) => [x.type, x.value]));
   return { day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(p.weekday) + 1, min: (Number(p.hour) % 24) * 60 + Number(p.minute) };
+}
+// L'écart entre l'heure de là-bas et l'heure universelle, à ce moment-là
+function tzOffset(tz, at) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hour12: false,
+  }).formatToParts(at).map((x) => [x.type, Number(x.value)]));
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - Math.floor(at / MIN) * MIN;
+}
+// La prochaine fois, à la même heure là-bas (même si on passe à l'heure d'été entre-temps)
+function nextTime(at, repeat, tz) {
+  const add = (t, days) => { const x = t + days * DAY; return x + tzOffset(tz, t) - tzOffset(tz, x); };
+  if (repeat === 'week') return add(at, 7);
+  let t = add(at, 1);
+  while (localTime(tz, t).day > 5) t = add(t, 1); // « du lundi au vendredi »
+  return t;
 }
 function atWork(u, at = Date.now()) {
   const t = localTime(u.tz, at);
@@ -93,8 +111,8 @@ export class Pro extends DurableObject {
     )`);
     s.exec(`CREATE INDEX IF NOT EXISTS sm_uid ON space_members(uid)`);
     // Le poste et l'entreprise dans cet espace-là (vide : ceux du profil)
-    const cols = this.all(`SELECT name FROM pragma_table_info('space_members')`).map((r) => r.name);
-    for (const col of ['title', 'company']) if (!cols.includes(col)) s.exec(`ALTER TABLE space_members ADD COLUMN ${col} TEXT NOT NULL DEFAULT ''`);
+    for (const col of ['title', 'company']) this.addColumn('space_members', col, `TEXT NOT NULL DEFAULT ''`);
+    this.addColumn('spaces', 'logo', 'TEXT'); // la version du logo (l'image est dans BLOBS)
     // Une invitation pour une seule personne (un ami de Papote) : son lien ne marche que pour elle
     s.exec(`CREATE TABLE IF NOT EXISTS invites (
       code TEXT PRIMARY KEY, space_id TEXT NOT NULL, uid TEXT NOT NULL, by_uid TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (space_id, uid)
@@ -152,6 +170,18 @@ export class Pro extends DurableObject {
       created_by TEXT, created_at INTEGER NOT NULL, done_at INTEGER, pos REAL NOT NULL
     )`);
     s.exec(`CREATE INDEX IF NOT EXISTS tasks_space ON tasks(space_id)`);
+    this.addColumn('tasks', 'steps', `TEXT NOT NULL DEFAULT '[]'`); // les étapes : [{ id, t, ok }]
+    // Réunions prévues. Celle qui se répète avance toute seule à la fois suivante (at = la prochaine).
+    s.exec(`CREATE TABLE IF NOT EXISTS meets (
+      id TEXT PRIMARY KEY, space_id TEXT NOT NULL, channel_id TEXT NOT NULL, msg_id TEXT, title TEXT NOT NULL, details TEXT NOT NULL DEFAULT '',
+      at INTEGER NOT NULL, mins INTEGER NOT NULL, repeat TEXT NOT NULL DEFAULT '', tz TEXT NOT NULL, told INTEGER NOT NULL DEFAULT 0,
+      created_by TEXT, created_at INTEGER NOT NULL
+    )`);
+    s.exec(`CREATE INDEX IF NOT EXISTS meets_channel ON meets(channel_id, at)`);
+    s.exec(`CREATE TABLE IF NOT EXISTS meet_answers (meet_id TEXT NOT NULL, uid TEXT NOT NULL, yes INTEGER NOT NULL, PRIMARY KEY (meet_id, uid))`);
+  }
+  addColumn(table, col, def) {
+    if (!this.one('SELECT 1 AS x FROM pragma_table_info(?) WHERE name = ?', table, col)) this.sql.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def}`);
   }
 
   async loadVapid() {
@@ -264,13 +294,14 @@ export class Pro extends DurableObject {
     // Aussi ses messages dans les espaces qu'il avait déjà quittés
     for (const r of this.all('SELECT * FROM messages WHERE uid = ? AND deleted = 0', uid)) this.wipe(r);
     for (const f of this.all('SELECT * FROM files WHERE uid = ?', uid)) this.dropFile(f);
-    for (const t of ['push_subs', 'follows', 'reactions', 'votes', 'activity', 'saved', 'reminders', 'scheduled', 'channel_members']) {
+    for (const t of ['push_subs', 'follows', 'reactions', 'votes', 'activity', 'saved', 'reminders', 'scheduled', 'channel_members', 'meet_answers']) {
       this.run(`DELETE FROM ${t} WHERE uid = ?`, uid);
     }
     this.run('DELETE FROM activity WHERE actor = ?', uid);
     this.dropInvites('uid = ? OR by_uid = ?', uid, uid);
     this.run('UPDATE tasks SET created_by = NULL WHERE created_by = ?', uid);
     this.run('UPDATE channels SET note_by = NULL WHERE note_by = ?', uid);
+    this.run('UPDATE meets SET created_by = NULL WHERE created_by = ?', uid);
     this.run('DELETE FROM people WHERE uid = ?', uid);
     this.sendTo(mates, { t: 'personGone', uid });
   }
@@ -291,7 +322,10 @@ export class Pro extends DurableObject {
       invitations_recues: this.invitesFor(uid).map((i) => ({ espace: i.name, par: i.by, le: D(i.at) })),
       canaux: this.all('SELECT channel_id, notif, starred FROM channel_members WHERE uid = ?', uid).map((c) => ({ canal: chan(c.channel_id), notifications: c.notif, favori: !!c.starred })),
       taches: this.all('SELECT * FROM tasks WHERE created_by = ? OR assignee = ?', uid, uid).map((t) => ({
-        titre: t.title, details: t.details, etat: t.state, echeance: t.due, creee_par_moi: t.created_by === uid, pour_moi: t.assignee === uid, le: D(t.created_at),
+        titre: t.title, details: t.details, etapes: JSON.parse(t.steps).map((x) => ({ texte: x.t, fait: x.ok })), etat: t.state, echeance: t.due, creee_par_moi: t.created_by === uid, pour_moi: t.assignee === uid, le: D(t.created_at),
+      })),
+      reunions_prevues: this.all('SELECT m.*, a.yes FROM meets m LEFT JOIN meet_answers a ON a.meet_id = m.id AND a.uid = ? WHERE m.created_by = ? OR a.uid IS NOT NULL', uid, uid).map((m) => ({
+        titre: m.title, details: m.details, le: D(m.at), minutes: m.mins, canal: chan(m.channel_id), creee_par_moi: m.created_by === uid, ma_reponse: m.yes == null ? null : m.yes ? 'je viens' : 'je ne viens pas',
       })),
       reactions: this.all('SELECT msg_id AS message, emoji FROM reactions WHERE uid = ?', uid),
       votes: this.all('SELECT msg_id AS message, opt AS reponse FROM votes WHERE uid = ?', uid),
@@ -303,7 +337,7 @@ export class Pro extends DurableObject {
   }
   myMessages(uid, after) {
     return this.all(
-      `SELECT m.seq, m.id, m.text, m.at, m.edited_at, m.data, m.parent_id, m.channel_id, c.kind, c.name, s.name AS space FROM messages m
+      `SELECT m.seq, m.id, m.text, m.at, m.edited_at, m.data, m.kind AS what, m.parent_id, m.channel_id, c.kind, c.name, s.name AS space FROM messages m
        JOIN channels c ON c.id = m.channel_id JOIN spaces s ON s.id = c.space_id
        WHERE m.uid = ? AND m.deleted = 0 AND m.kind != 'system' AND m.seq > ? ORDER BY m.seq LIMIT 2000`, uid, after,
     ).map((m) => ({
@@ -311,7 +345,7 @@ export class Pro extends DurableObject {
       o: {
         id: m.id, espace: m.space, canal: m.kind === 'dm' ? 'message direct' : `#${m.name}`, le: new Date(m.at).toISOString(), texte: m.text,
         ...(m.edited_at ? { modifie_le: new Date(m.edited_at).toISOString() } : {}), ...(m.parent_id ? { reponse_a: m.parent_id } : {}),
-        ...(m.data ? { sondage: JSON.parse(m.data) } : {}),
+        ...(m.what === 'poll' ? { sondage: JSON.parse(m.data) } : m.what === 'meet' ? { reunion_prevue: true } : {}),
         fichiers: this.all('SELECT id, name, type, size FROM files WHERE msg_id = ?', m.id).map((f) => ({ adresse: `/api/pro/file/${m.channel_id}/${f.id}`, nom: f.name, type: f.type, taille: f.size })),
       },
     }));
@@ -394,6 +428,8 @@ export class Pro extends DurableObject {
     const next = [
       this.one('SELECT MIN(at) AS t FROM scheduled')?.t, this.one('SELECT MIN(at) AS t FROM reminders WHERE fired = 0')?.t,
       this.one('SELECT MIN(status_until) AS t FROM people WHERE status_until IS NOT NULL')?.t,
+      this.one('SELECT MIN(at) - ? AS t FROM meets WHERE told = 0', MEET_SOON)?.t,
+      this.one(`SELECT MIN(at + mins * 60000) AS t FROM meets WHERE repeat != ''`)?.t,
     ].filter(Boolean).reduce((x, y) => Math.min(x, y), Date.now() + DAY);
     this.ctx.storage.getAlarm().then((cur) => {
       if (!cur || cur > next) return this.ctx.storage.setAlarm(Math.max(next, Date.now() + 500));
@@ -403,7 +439,7 @@ export class Pro extends DurableObject {
     const now = Date.now();
     for (const r of this.all('SELECT * FROM scheduled WHERE at <= ? ORDER BY at LIMIT 200', now)) {
       this.run('DELETE FROM scheduled WHERE id = ?', r.id);
-      try { this.post(r.uid, { channelId: r.channel_id, mid: r.id, text: r.text }); } catch (err) {
+      try { this.post(r.uid, { channelId: r.channel_id, mid: r.id, text: r.text }, { far: true }); } catch (err) {
         if (!(err instanceof Refuse)) console.error('scheduled', err);
         // Canal archivé ou quitté entre-temps : on le dit, au lieu de perdre le message en silence
         const c = this.one('SELECT space_id, name FROM channels WHERE id = ?', r.channel_id);
@@ -419,6 +455,7 @@ export class Pro extends DurableObject {
       this.sendTo([r.uid], { t: 'reminder', reminder: this.reminderOut({ ...r, fired: 1 }) });
       this.notify([r.uid], { title: '⏰ Rappel', body: cut(r.text, 150), tag: `rappel-${r.id}`, go: `s=${r.space_id}&v=later` });
     }
+    this.meetsAlarm(now);
     for (const u of this.all('SELECT uid FROM people WHERE status_until IS NOT NULL AND status_until <= ?', now)) {
       this.run(`UPDATE people SET emoji = '', status = '', status_until = NULL WHERE uid = ?`, u.uid);
       this.sendPerson(u.uid);
@@ -485,8 +522,8 @@ export class Pro extends DurableObject {
 
   // ---------- Invitations d'un ami ----------
   invitesFor(uid) {
-    return this.all('SELECT i.code, i.by_uid, i.at, s.id, s.name, s.about, s.color FROM invites i JOIN spaces s ON s.id = i.space_id WHERE i.uid = ? ORDER BY i.at DESC', uid)
-      .map((i) => ({ code: i.code, by: this.nameOf(i.by_uid), at: i.at, spaceId: i.id, name: i.name, about: i.about, color: i.color, count: this.spaceUids(i.id).length }));
+    return this.all('SELECT i.code, i.by_uid, i.at, s.id, s.name, s.about, s.color, s.logo FROM invites i JOIN spaces s ON s.id = i.space_id WHERE i.uid = ? ORDER BY i.at DESC', uid)
+      .map((i) => ({ code: i.code, by: this.nameOf(i.by_uid), at: i.at, spaceId: i.id, name: i.name, about: i.about, color: i.color, logo: i.logo, count: this.spaceUids(i.id).length }));
   }
   sendInvites(uids) { for (const u of new Set(uids)) this.sendTo([u], { t: 'invites', invites: this.invitesFor(u) }); }
   dropInvites(where, ...args) {
@@ -523,7 +560,7 @@ export class Pro extends DurableObject {
     const role = this.role(spaceId, uid);
     const canInvite = s.invite === 'all' || (s.invite === 'admins' && RANK[role] >= 1);
     return {
-      id: s.id, name: s.name, about: s.about, color: s.color, invite: s.invite, code: canInvite ? s.code : null, role, createdAt: s.created_at,
+      id: s.id, name: s.name, about: s.about, color: s.color, logo: s.logo, invite: s.invite, code: canInvite ? s.code : null, role, createdAt: s.created_at,
       members: this.all('SELECT uid, role, title, company FROM space_members WHERE space_id = ? ORDER BY joined_at', spaceId),
       channels: this.all(
         `SELECT c.id FROM channels c LEFT JOIN channel_members m ON m.channel_id = c.id AND m.uid = ?
@@ -545,6 +582,7 @@ export class Pro extends DurableObject {
     this.leaveHuddles(uid, new Set(chans.map((c) => c.id)));
     for (const c of chans) {
       this.run('DELETE FROM channel_members WHERE channel_id = ? AND uid = ?', c.id, uid);
+      this.dropAnswers(c.id, uid);
       // Un canal privé ou un message direct sans personne dedans ne sert plus à rien
       if (c.kind !== 'public' && !this.chanUids(c.id).length) this.deleteChan(c.id);
     }
@@ -567,8 +605,18 @@ export class Pro extends DurableObject {
     for (const c of this.all('SELECT id FROM channels WHERE space_id = ?', spaceId)) this.deleteChan(c.id);
     for (const t of ['space_members', 'tasks', 'activity', 'reminders']) this.run(`DELETE FROM ${t} WHERE space_id = ?`, spaceId);
     this.run('DELETE FROM spaces WHERE id = ?', spaceId);
+    this.env.BLOBS.getByName('pro_logos').del(spaceId).catch((err) => console.error('logo', err));
     this.sendTo(uids, { t: 'spaceGone', spaceId });
   }
+
+  // Le logo : l'image arrive par /api/pro/logo, ici on garde juste sa version
+  mayLogo(uid, spaceId) { return RANK[this.role(spaceId, uid)] >= 1 && this.hit(`logo:${uid}`, 30, DAY); }
+  setLogo(spaceId, ver) {
+    this.run('UPDATE spaces SET logo = ? WHERE id = ?', ver, spaceId);
+    this.pushSpace(spaceId);
+    this.sendInvites(this.all('SELECT uid FROM invites WHERE space_id = ?', spaceId).map((r) => r.uid));
+  }
+  seesLogo(uid, spaceId) { return !!this.role(spaceId, uid) || !!this.one('SELECT 1 AS x FROM invites WHERE space_id = ? AND uid = ?', spaceId, uid); }
 
   // ---------- Canaux ----------
   chanUids(id) { return this.all('SELECT uid FROM channel_members WHERE channel_id = ?', id).map((r) => r.uid); }
@@ -591,6 +639,7 @@ export class Pro extends DurableObject {
       unread: 0, mentions: 0, notif: m?.notif || 'all', starred: !!m?.starred, readSeq: m?.read_seq || 0,
     };
     if (c.kind === 'dm') o.with = c.dm_key.split(':')[1].split('_'); // tous ceux du message direct (même partis)
+    o.meets = m && !c.archived_at ? this.all('SELECT * FROM meets WHERE channel_id = ? AND at > ? ORDER BY at LIMIT 300', id, Date.now() - 365 * DAY).map((x) => this.meetOut(x)) : [];
     if (m) Object.assign(o, this.unread(c.id, uid, m.read_seq));
     return o;
   }
@@ -623,6 +672,8 @@ export class Pro extends DurableObject {
     for (const f of this.all('SELECT * FROM files WHERE channel_id = ?', id)) this.dropFile(f);
     for (const t of ['follows', 'reactions', 'votes', 'saved']) this.run(`DELETE FROM ${t} WHERE msg_id IN (SELECT id FROM messages WHERE channel_id = ?)`, id);
     for (const t of ['messages', 'channel_members', 'activity', 'scheduled']) this.run(`DELETE FROM ${t} WHERE channel_id = ?`, id);
+    this.run('DELETE FROM meet_answers WHERE meet_id IN (SELECT id FROM meets WHERE channel_id = ?)', id);
+    this.run('DELETE FROM meets WHERE channel_id = ?', id);
     this.run('UPDATE tasks SET channel_id = NULL, msg_id = NULL WHERE channel_id = ?', id);
     this.run('DELETE FROM channels WHERE id = ?', id);
   }
@@ -654,6 +705,10 @@ export class Pro extends DurableObject {
         const d = JSON.parse(r.data);
         o.poll = { ...d, votes: d.options.map((_, i) => (votes.get(r.id) || []).filter((v) => v.opt === i).map((v) => v.uid)) };
       }
+      if (r.kind === 'meet' && !r.deleted) {
+        const m = this.one('SELECT * FROM meets WHERE id = ?', JSON.parse(r.data).id);
+        o.meet = m ? this.meetOut(m) : { gone: true };
+      }
       return o;
     });
   }
@@ -683,8 +738,9 @@ export class Pro extends DurableObject {
     return [...out];
   }
 
-  // Écrire un message (tout de suite, ou à l'heure prévue pour un message programmé)
-  post(uid, { channelId, mid, text, parentId, files, poll }) {
+  // Écrire un message (tout de suite, ou à l'heure prévue pour un message programmé).
+  // meet : la réunion prévue qu'il annonce. far : écrit sans regarder le canal, donc ça ne veut pas dire « j'ai tout lu ».
+  post(uid, { channelId, mid, text, parentId, files, poll }, { meet = null, far = !!meet } = {}) {
     const c = this.chan(uid, channelId, true);
     must(!c.archived_at, 'archived');
     must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
@@ -707,6 +763,7 @@ export class Pro extends DurableObject {
       must(text && options.length >= 2, 'invalid');
       data = JSON.stringify({ options, multi: !!poll.multi });
     }
+    if (meet) data = JSON.stringify({ id: meet.id });
     must(text || attached.length, 'empty');
     let root = null;
     if (parentId != null) {
@@ -718,7 +775,7 @@ export class Pro extends DurableObject {
     const mentions = this.findMentions(text, uid, members);
     const now = Date.now();
     this.run('INSERT INTO messages (id, channel_id, uid, kind, text, norm, data, mentions, parent_id, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      mid, c.id, uid, data ? 'poll' : 'text', text, plain(text), data, mentions.length ? JSON.stringify(mentions) : null, root?.id || null, now);
+      mid, c.id, uid, meet ? 'meet' : data ? 'poll' : 'text', text, plain(text), data, mentions.length ? JSON.stringify(mentions) : null, root?.id || null, now);
     const { seq } = this.one('SELECT seq FROM messages WHERE id = ?', mid);
     for (const f of attached) this.run('UPDATE files SET msg_id = ? WHERE id = ?', mid, f.id);
     this.run('UPDATE channels SET last_at = ? WHERE id = ?', now, c.id);
@@ -731,7 +788,7 @@ export class Pro extends DurableObject {
       for (const u of [root.uid, uid, ...mentions]) if (members.includes(u)) this.run('INSERT OR IGNORE INTO follows (msg_id, uid) VALUES (?, ?)', root.id, u);
       this.run('UPDATE follows SET read_seq = ? WHERE msg_id = ? AND uid = ?', seq, root.id, uid);
       followers = this.all('SELECT uid FROM follows WHERE msg_id = ? AND uid != ?', root.id, uid).map((r) => r.uid).filter((u) => members.includes(u));
-    } else {
+    } else if (!far) {
       this.run('UPDATE channel_members SET read_seq = ? WHERE channel_id = ? AND uid = ?', seq, c.id, uid);
     }
     const out = this.msgOut(mid);
@@ -743,10 +800,11 @@ export class Pro extends DurableObject {
       this.sendTo([u], { t: 'threads', spaceId: c.space_id, n: this.threadsUnread(u, c.space_id) });
     }
 
-    // Qui reçoit une notification ? Mentions et réponses toujours, sauf canal coupé ; le reste selon le réglage du canal.
+    // Qui reçoit une notification ? Mentions, réponses et réunions prévues toujours, sauf canal coupé ; le reste selon le réglage du canal.
     const level = new Map(this.all('SELECT uid, notif FROM channel_members WHERE channel_id = ?', c.id).map((r) => [r.uid, r.notif]));
     const target = members.filter((u) => u !== uid && level.get(u) !== 'none'
-      && (mentions.includes(u) || followers.includes(u) || (!root && (level.get(u) === 'all' || c.kind === 'dm'))));
+      && (meet || mentions.includes(u) || followers.includes(u) || (!root && (level.get(u) === 'all' || c.kind === 'dm'))));
+    if (meet) { this.notifyMeet(target, c, meet, `${this.nameOf(uid)} a prévu une réunion`); return out; }
     const space = this.one('SELECT name FROM spaces WHERE id = ?', c.space_id).name;
     this.notify(target, {
       title: c.kind === 'dm' ? `${this.nameOf(uid)} (${space})` : `#${c.name} · ${space}`,
@@ -793,7 +851,7 @@ export class Pro extends DurableObject {
   // ---------- Tâches ----------
   taskOut(t) {
     return {
-      id: t.id, spaceId: t.space_id, channelId: t.channel_id, msgId: t.msg_id, title: t.title, details: t.details, state: t.state,
+      id: t.id, spaceId: t.space_id, channelId: t.channel_id, msgId: t.msg_id, title: t.title, details: t.details, steps: JSON.parse(t.steps), state: t.state,
       priority: t.priority, assignee: t.assignee, due: t.due, createdBy: t.created_by, createdAt: t.created_at, doneAt: t.done_at, pos: t.pos,
     };
   }
@@ -812,6 +870,10 @@ export class Pro extends DurableObject {
     const o = {};
     if ('title' in p) { o.title = line(p.title, 200); must(o.title, 'empty'); }
     if ('details' in p) o.details = String(p.details || '').slice(0, 4000);
+    if ('steps' in p) {
+      must(Array.isArray(p.steps) && p.steps.length <= STEPS_MAX, 'invalid');
+      o.steps = JSON.stringify(p.steps.map((x) => ({ id: typeof x?.id === 'string' && /^[a-z0-9]{1,20}$/i.test(x.id) ? x.id : randomId(8), t: line(x?.t, 200), ok: !!x?.ok })).filter((x) => x.t));
+    }
     if ('state' in p) { must(['todo', 'doing', 'done'].includes(p.state), 'invalid'); o.state = p.state; }
     if ('priority' in p) { must([0, 1, 2].includes(p.priority), 'invalid'); o.priority = p.priority; }
     if ('due' in p) { must(p.due === null || /^\d{4}-\d{2}-\d{2}$/.test(p.due), 'invalid'); o.due = p.due; }
@@ -827,6 +889,70 @@ export class Pro extends DurableObject {
     if (!t.assignee || t.assignee === uid) return;
     this.addActivity(t.assignee, { spaceId: t.space_id, kind: 'task', actor: uid, taskId: t.id, channelId: t.channel_id, text: t.title });
     this.notify([t.assignee], { title: `${this.nameOf(uid)} t’a confié une tâche`, body: t.title, tag: `t-${t.id}`, go: `s=${t.space_id}&v=tasks` });
+  }
+
+  // ---------- Réunions prévues (elles s'annoncent dans leur canal, et ses membres les voient dans leur calendrier) ----------
+  meetOut(m) {
+    const a = this.all('SELECT uid, yes FROM meet_answers WHERE meet_id = ?', m.id);
+    return {
+      id: m.id, spaceId: m.space_id, channelId: m.channel_id, title: m.title, details: m.details, at: m.at, mins: m.mins, repeat: m.repeat, createdBy: m.created_by,
+      yes: a.filter((x) => x.yes).map((x) => x.uid), no: a.filter((x) => !x.yes).map((x) => x.uid),
+    };
+  }
+  // La réunion et son canal, si j'en fais partie. boss : je peux la changer ou l'annuler.
+  meet(uid, meetId, boss = false) {
+    const m = this.one('SELECT * FROM meets WHERE id = ?', String(meetId));
+    must(m, 'not-found');
+    const c = this.chan(uid, m.channel_id, true);
+    if (boss) must(m.created_by === uid || c.boss || c.kind === 'dm', 'refused');
+    return { m, c };
+  }
+  meetFields(p) {
+    const o = {};
+    if ('title' in p) { o.title = line(p.title, 120); must(o.title, 'empty'); }
+    if ('details' in p) o.details = String(p.details || '').trim().slice(0, 2000);
+    if ('at' in p) { must(Number.isFinite(p.at) && p.at > Date.now() && p.at < Date.now() + 730 * DAY, 'bad-time'); o.at = Math.floor(p.at / MIN) * MIN; }
+    if ('mins' in p) { must(Number.isInteger(p.mins) && p.mins >= 5 && p.mins <= 720, 'invalid'); o.mins = p.mins; }
+    if ('repeat' in p) { must(['', 'day', 'week'].includes(p.repeat), 'invalid'); o.repeat = p.repeat; }
+    return o;
+  }
+  // La réunion a changé : le calendrier de chacun, et le message qui l'annonce
+  sendMeet(id) {
+    const m = this.one('SELECT * FROM meets WHERE id = ?', id);
+    if (!m) return;
+    this.sendTo(this.chanUids(m.channel_id), { t: 'meet', meet: this.meetOut(m) });
+    const r = m.msg_id && this.one('SELECT * FROM messages WHERE id = ? AND deleted = 0', m.msg_id);
+    if (r) this.sendUpdate(r);
+  }
+  // Ceux qu'on prévient : le canal, sauf ceux qui l'ont coupé ou qui ont dit non
+  meetTargets(m, except = null) {
+    return this.all(`SELECT uid FROM channel_members WHERE channel_id = ? AND notif != 'none' AND uid NOT IN (SELECT uid FROM meet_answers WHERE meet_id = ? AND yes = 0)`, m.channel_id, m.id)
+      .map((r) => r.uid).filter((u) => u !== except);
+  }
+  notifyMeet(uids, c, m, title) {
+    for (const u of uids) { // à chacun son fuseau horaire
+      const at = new Intl.DateTimeFormat('fr-FR', { timeZone: this.one('SELECT tz FROM people WHERE uid = ?', u)?.tz || 'Europe/Paris', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(m.at);
+      this.notify([u], { title, body: `${m.title}, ${at}${c.kind === 'dm' ? '' : ` (#${c.name})`}`, tag: `m-${m.id}`, go: `s=${m.space_id}&c=${m.channel_id}` });
+    }
+  }
+  dropAnswers(channelId, uid) { this.run('DELETE FROM meet_answers WHERE uid = ? AND meet_id IN (SELECT id FROM meets WHERE channel_id = ?)', uid, channelId); }
+  meetsAlarm(now) {
+    for (const m of this.all('SELECT * FROM meets WHERE told = 0 AND at <= ? LIMIT 200', now + MEET_SOON)) {
+      this.run('UPDATE meets SET told = 1 WHERE id = ?', m.id);
+      const c = this.one('SELECT * FROM channels WHERE id = ? AND archived_at IS NULL', m.channel_id);
+      if (!c || m.at < now - 5 * MIN) continue; // canal archivé, ou réveil bien trop tard
+      const left = Math.round((m.at - now) / MIN);
+      const uids = this.meetTargets(m);
+      this.sendTo(uids, { t: 'meetSoon', id: m.id, channelId: c.id });
+      this.notify(uids, { title: left > 0 ? `Réunion dans ${left} min` : 'La réunion commence', body: `${m.title}${c.kind === 'dm' ? '' : ` (#${c.name})`}`, tag: `m-${m.id}`, go: `s=${m.space_id}&c=${c.id}` });
+    }
+    for (const m of this.all(`SELECT * FROM meets WHERE repeat != '' AND at + mins * 60000 <= ? LIMIT 200`, now)) {
+      let at = m.at;
+      while (at + m.mins * MIN <= now) at = nextTime(at, m.repeat, m.tz);
+      this.run('UPDATE meets SET at = ?, told = 0 WHERE id = ?', at, m.id);
+      this.run('DELETE FROM meet_answers WHERE meet_id = ?', m.id); // on redemande à chaque fois qui vient
+      this.sendMeet(m.id);
+    }
   }
 
   // ---------- Réunions (audio, caméra, partage d'écran) ----------
@@ -952,6 +1078,11 @@ const OPS = {
     this.run('UPDATE spaces SET name = ?, about = ?, color = ?, invite = ? WHERE id = ?', name, line(about, 200), color, invite, s.id);
     if (invite === 'off') this.dropInvites('space_id = ?', s.id); // plus personne n'entre, même déjà invité
     this.pushSpace(s.id);
+  },
+  dropLogo(uid, { spaceId }) {
+    const s = this.space(uid, spaceId, 'admin');
+    this.env.BLOBS.getByName('pro_logos').del(s.id).catch((err) => console.error('logo', err));
+    this.setLogo(s.id, null);
   },
   // Nouveau lien d'invitation : l'ancien ne marche plus
   newCode(uid, { spaceId }) {
@@ -1111,6 +1242,7 @@ const OPS = {
     if (who !== uid) must((c.boss || c.created_by === uid) && this.chanUids(c.id).includes(who), 'refused');
     this.leaveHuddles(who, new Set([c.id]));
     this.run('DELETE FROM channel_members WHERE channel_id = ? AND uid = ?', c.id, who);
+    this.dropAnswers(c.id, who);
     if (c.kind === 'private') this.sendTo([who], { t: 'chanGone', spaceId: c.space_id, channelId: c.id });
     if (c.kind === 'private' && !this.chanUids(c.id).length) { this.deleteChan(c.id); return; }
     this.system(c.id, uid, who === uid ? 'a quitté le canal' : `a retiré ${this.nameOf(who)} du canal`);
@@ -1363,7 +1495,7 @@ const OPS = {
   unschedule(uid, { schedId, now }) {
     const r = this.one('SELECT * FROM scheduled WHERE id = ? AND uid = ?', String(schedId), uid);
     must(r, 'not-found');
-    if (now) this.post(uid, { channelId: r.channel_id, mid: r.id, text: r.text });
+    if (now) this.post(uid, { channelId: r.channel_id, mid: r.id, text: r.text }, { far: true });
     this.run('DELETE FROM scheduled WHERE id = ?', r.id);
     this.sendTo([uid], { t: 'scheduled', list: this.scheduledOf(uid) });
   },
@@ -1388,8 +1520,8 @@ const OPS = {
     const id = randomId(20);
     const state = f.state || 'todo';
     const pos = (this.one('SELECT MIN(pos) AS p FROM tasks WHERE space_id = ?', s.id)?.p ?? 0) - 1; // en haut de la colonne
-    this.run('INSERT INTO tasks (id, space_id, channel_id, msg_id, title, details, state, priority, assignee, due, created_by, created_at, done_at, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, s.id, c?.id || null, msg && msg.channel_id === c.id ? msg.id : null, f.title, f.details || '', state, f.priority ?? 1, f.assignee || null, f.due || null, uid, Date.now(), state === 'done' ? Date.now() : null, pos);
+    this.run('INSERT INTO tasks (id, space_id, channel_id, msg_id, title, details, steps, state, priority, assignee, due, created_by, created_at, done_at, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, s.id, c?.id || null, msg && msg.channel_id === c.id ? msg.id : null, f.title, f.details || '', f.steps || '[]', state, f.priority ?? 1, f.assignee || null, f.due || null, uid, Date.now(), state === 'done' ? Date.now() : null, pos);
     const t = this.one('SELECT * FROM tasks WHERE id = ?', id);
     this.sendTo(this.taskAudience(t), { t: 'task', task: this.taskOut(t) });
     this.tellAssignee(uid, t);
@@ -1406,6 +1538,16 @@ const OPS = {
     const now = this.one('SELECT * FROM tasks WHERE id = ?', t.id);
     this.sendTo(this.taskAudience(now), { t: 'task', task: this.taskOut(now) });
     if (f.assignee && f.assignee !== t.assignee) this.tellAssignee(uid, now);
+  },
+  // Cocher une étape (seulement elle : quelqu'un d'autre peut en cocher une en même temps)
+  tickStep(uid, { taskId, stepId, ok }) {
+    const t = this.task(uid, taskId);
+    const steps = JSON.parse(t.steps);
+    const x = steps.find((s) => s.id === stepId);
+    must(x, 'not-found');
+    x.ok = !!ok;
+    this.run('UPDATE tasks SET steps = ? WHERE id = ?', JSON.stringify(steps), t.id);
+    this.sendTo(this.taskAudience(t), { t: 'task', task: this.taskOut(this.one('SELECT * FROM tasks WHERE id = ?', t.id)) });
   },
   delTask(uid, { taskId }) {
     const t = this.task(uid, taskId);
@@ -1449,6 +1591,70 @@ const OPS = {
     return this.env.PAPOTE.getByName('main').proReport({
       reporter: uid, msgId: r.id, channelId: c.id, author: r.uid, reason, note: String(note || ''), snapshot: show(r), context,
     });
+  },
+
+  // ----- Réunions prévues -----
+  addMeet(uid, { channelId, meet }) {
+    const c = this.chan(uid, channelId, true);
+    must(!c.archived_at, 'archived');
+    must(meet && typeof meet === 'object', 'invalid');
+    must(this.hit(`meet:${uid}`, 60, DAY), 'too-many');
+    const f = this.meetFields({ details: '', repeat: '', ...meet, title: meet.title, at: meet.at, mins: meet.mins });
+    const id = randomId(20), mid = randomId(20), now = Date.now();
+    const { tz } = this.one('SELECT tz FROM people WHERE uid = ?', uid);
+    this.run('INSERT INTO meets (id, space_id, channel_id, msg_id, title, details, at, mins, repeat, tz, told, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, c.space_id, c.id, mid, f.title, f.details, f.at, f.mins, f.repeat, tz, f.at - now <= MEET_SOON ? 1 : 0, uid, now);
+    this.run('INSERT INTO meet_answers (meet_id, uid, yes) VALUES (?, ?, 1)', id, uid);
+    try { this.post(uid, { channelId: c.id, mid, text: f.title }, { meet: this.one('SELECT * FROM meets WHERE id = ?', id) }); } catch (err) {
+      for (const t of ['meet_answers WHERE meet_id', 'meets WHERE id']) this.run(`DELETE FROM ${t} = ?`, id);
+      throw err;
+    }
+    this.sendMeet(id);
+    this.plan();
+    return { id };
+  },
+  editMeet(uid, { meetId, patch }) {
+    const { m, c } = this.meet(uid, meetId, true);
+    must(patch && typeof patch === 'object' && !c.archived_at, 'archived');
+    if (patch.at === m.at) delete patch.at; // déjà commencée : on peut quand même changer le reste
+    const f = this.meetFields(patch);
+    const moved = f.at && f.at !== m.at;
+    if (moved) {
+      f.told = f.at - Date.now() <= MEET_SOON ? 1 : 0;
+      f.tz = this.one('SELECT tz FROM people WHERE uid = ?', uid).tz;
+    }
+    const keys = Object.keys(f); // des noms de colonnes choisis ici, jamais par le navigateur
+    if (!keys.length) return;
+    this.run(`UPDATE meets SET ${keys.map((k) => `${k} = ?`).join(', ')} WHERE id = ?`, ...keys.map((k) => f[k]), m.id);
+    if (f.title && m.msg_id) this.run(`UPDATE messages SET text = ?, norm = ? WHERE id = ? AND deleted = 0`, f.title, plain(f.title), m.msg_id);
+    if (moved) {
+      this.run('DELETE FROM meet_answers WHERE meet_id = ?', m.id); // nouvelle heure : on redemande qui vient
+      this.run('INSERT INTO meet_answers (meet_id, uid, yes) VALUES (?, ?, 1)', m.id, uid);
+      const now = this.one('SELECT * FROM meets WHERE id = ?', m.id);
+      this.system(c.id, uid, `a déplacé la réunion « ${now.title} »`);
+      this.notifyMeet(this.meetTargets(now, uid), c, now, `${this.nameOf(uid)} a déplacé une réunion`);
+    }
+    this.sendMeet(m.id);
+    this.plan();
+  },
+  answerMeet(uid, { meetId, yes }) {
+    const { m } = this.meet(uid, meetId);
+    must([true, false, null].includes(yes), 'invalid');
+    if (yes === null) this.run('DELETE FROM meet_answers WHERE meet_id = ? AND uid = ?', m.id, uid);
+    else this.run('INSERT OR REPLACE INTO meet_answers (meet_id, uid, yes) VALUES (?, ?, ?)', m.id, uid, yes ? 1 : 0);
+    this.sendMeet(m.id);
+  },
+  delMeet(uid, { meetId }) {
+    const { m, c } = this.meet(uid, meetId, true);
+    const targets = this.meetTargets(m, uid);
+    this.run('DELETE FROM meet_answers WHERE meet_id = ?', m.id);
+    this.run('DELETE FROM meets WHERE id = ?', m.id);
+    this.sendTo(this.chanUids(c.id), { t: 'meetGone', id: m.id, channelId: c.id });
+    const r = m.msg_id && this.one('SELECT * FROM messages WHERE id = ? AND deleted = 0', m.msg_id);
+    if (r) this.sendUpdate(r);
+    if (m.at + m.mins * MIN < Date.now()) return; // déjà passée : on range, sans déranger personne
+    if (!c.archived_at) this.system(c.id, uid, `a annulé la réunion « ${m.title} »`);
+    this.notifyMeet(targets, c, m, `${this.nameOf(uid)} a annulé une réunion`);
   },
 
   // ----- Réunions -----
@@ -1525,6 +1731,30 @@ export async function proRoute(request, env, url, { json, liveSession, sendBlob 
     if (r.error) return json({ error: r.error }, r.error === 'too-big' ? 413 : 400);
     await env.BLOBS.getByName(`pro_${channelId}`).put(r.id, r.type, r.name, data);
     return json({ id: r.id });
+  }
+
+  // Le logo d'un espace : POST pour le changer (une petite image déjà réduite par le navigateur), GET pour le voir
+  const lm = path.match(/^logo\/([A-Za-z0-9]+)$/);
+  if (lm && ID_RE.test(lm[1])) {
+    const store = env.BLOBS.getByName('pro_logos');
+    if (request.method === 'POST') {
+      const type = (request.headers.get('Content-Type') || '').toLowerCase();
+      if (!['image/jpeg', 'image/png', 'image/webp'].includes(type)) return json({ error: 'invalid' }, 400);
+      if (Number(request.headers.get('Content-Length') || 0) > LOGO_MAX) return json({ error: 'too-big' }, 413);
+      const data = await request.arrayBuffer();
+      if (!data.byteLength || data.byteLength > LOGO_MAX) return json({ error: 'too-big' }, 413);
+      if (!(await pro.mayLogo(s.uid, lm[1]))) return json({ error: 'refused' }, 403);
+      await store.del(lm[1]);
+      await store.put(lm[1], type, 'logo', data);
+      const logo = randomId(8);
+      await pro.setLogo(lm[1], logo);
+      return json({ logo });
+    }
+    if (request.method === 'GET') {
+      const f = await pro.seesLogo(s.uid, lm[1]) && await store.get(lm[1]);
+      if (!f || f.bad) return new Response('Introuvable', { status: 404 });
+      return new Response(f.data, { headers: { 'Content-Type': f.type, 'Cache-Control': url.searchParams.get('v') ? 'private, max-age=31536000, immutable' : 'private, no-cache', 'X-Content-Type-Options': 'nosniff' } });
+    }
   }
 
   // Voir ou télécharger un fichier : GET /api/pro/file/{canal}/{id}

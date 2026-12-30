@@ -3,6 +3,7 @@ import { api, newId } from '../api.js';
 import { S, A, ask, did, chan, space, person, nameOf, avatar, isBoss, canPost, chanLabel, chanName, rememberPeople, errorText } from './etat.js';
 import { h, put, fill, $, icon, iconBtn, btn, hhmm, when, toast, menu, pop, closePop, dialog, confirmBox, emojiPicker, copyText, fileSize, plain, plural, ago } from './outils.js';
 import { rich, onlyEmoji, flat } from './texte.js';
+import { meetCard, meetSig } from './agenda.js';
 
 export const QUICK = ['👍', '✅', '👀', '🎉', '❤️', '😂'];
 const touch = matchMedia('(hover: none)');
@@ -82,7 +83,7 @@ function reactionsOf(m) {
   }, e, h('b', null, String(uids.length)))),
   h('button', { type: 'button', class: 'add', title: 'Ajouter une réaction', 'aria-label': 'Ajouter une réaction', onclick: (e) => emojiPicker(e.currentTarget, (x) => did('react', { msgId: m.id, emoji: x })) }, icon('smile')));
 }
-export const msgSig = (m, extra = '') => JSON.stringify([m, extra, S.saved.has(m.id), editing === m.id, S.peopleRev]);
+export const msgSig = (m, extra = '') => JSON.stringify([m, extra, S.saved.has(m.id), editing === m.id, S.peopleRev, meetSig(m.meet)]);
 
 // where : 'chan', 'thread', ou 'list' (recherche, activité… : on clique pour y aller)
 export function renderMsg(m, { compact = false, where = 'chan' } = {}) {
@@ -99,7 +100,7 @@ export function renderMsg(m, { compact = false, where = 'chan' } = {}) {
       compact ? null : h('header', null, h('button', { type: 'button', class: 'who', onclick: () => A.pane({ type: 'person', uid: m.uid }) }, nameOf(m.uid)),
         p.emoji ? h('span', { title: p.status }, p.emoji) : null, p.title ? h('small', { class: 'job' }, p.title) : null, h('time', { title: new Date(m.at).toLocaleString('fr-FR') }, where === 'list' ? when(m.at) : hhmm(m.at)),
         m.pinned ? h('small', { class: 'tag' }, icon('pin'), 'Épinglé') : null, S.saved.has(m.id) ? h('small', { class: 'tag' }, icon('save'), 'Gardé') : null),
-      editing === m.id ? editor(m) : m.poll ? pollOf(m) : m.text ? h('div', { class: `tx ${onlyEmoji(m.text) ? 'big' : ''}` }, rich(m.text, ctx)) : null,
+      editing === m.id ? editor(m) : m.poll ? pollOf(m) : m.meet ? meetCard(m) : m.text ? h('div', { class: `tx ${onlyEmoji(m.text) ? 'big' : ''}` }, rich(m.text, ctx)) : null,
       m.editedAt && editing !== m.id ? h('small', { class: 'mute' }, '(modifié)') : null,
       filesOf(m),
       m.failed ? h('p', { class: 'fail' }, `${m.failed} `, h('button', { type: 'button', onclick: () => resend(m) }, 'Renvoyer'), ' ', h('button', { type: 'button', onclick: () => A.dropLocal(m) }, 'Abandonner')) : null,
@@ -241,7 +242,7 @@ const COMMANDS = [
   ['tache', 'Créer une tâche', 'titre', (c, a) => A.taskDialog({ title: a, channelId: c.kind === 'dm' ? null : c.id })],
   ['rappel', 'Me rappeler quelque chose', 'appeler le client', (c, a) => A.remindDialog(null, a)],
   ['sondage', 'Poser une question avec des réponses', '', (c, a) => A.pollDialog(c, a)],
-  ['reunion', 'Lancer ou rejoindre la réunion', '', (c) => A.joinHuddle(c.id)],
+  ['reunion', 'Lancer la réunion, ou en prévoir une avec un titre', 'titre', (c, a) => (a ? A.meetDialog({ channelId: c.id, title: a }) : A.joinHuddle(c.id))],
   ['statut', 'Changer mon statut', '', () => A.statusDialog()],
   ['sujet', 'Changer le sujet du canal', 'nouveau sujet', (c, a) => (c.kind === 'dm' ? toast('Un message direct n’a pas de sujet.') : did('editChan', { channelId: c.id, topic: a }))],
   ['inviter', 'Inviter dans l’espace', '', () => A.inviteDialog()],

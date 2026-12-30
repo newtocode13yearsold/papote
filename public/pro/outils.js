@@ -36,7 +36,7 @@ const ICONS = {
   edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3', trash: 'M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13', copy: 'M9 9h11v11H9zM5 15H4V4h11v1', link: 'M10 14a4 4 0 0 0 6 0l3-3a4 4 0 0 0-6-6l-1 1M14 10a4 4 0 0 0-6 0l-3 3a4 4 0 0 0 6 6l1-1',
   flag: 'M5 21V4h13l-2.500 4.500L18 13H5', eye: 'M2 12s3.500-6 10-6 10 6 10 6-3.500 6-10 6S2 12 2 12zM12 9.500a2.500 2.500 0 1 0 0 5 2.500 2.500 0 0 0 0-5z', poll: 'M5 20V11M12 20V4M19 20v-6', bold: 'M7 4h6a4 4 0 0 1 0 8H7zM7 12h7a4 4 0 0 1 0 8H7z',
   italic: 'M10 4h8M6 20h8M14 4l-4 16', strike: 'M4 12h16M16.500 7.500C16 5.500 14.300 4.500 12 4.500c-3 0-4.500 1.500-4.500 3.500 0 1 .4 1.800 1.200 2.400M7.500 16c.3 2.200 2 3.500 4.700 3.500 2.800 0 4.500-1.500 4.500-3.700', code: 'M8 7l-5 5 5 5M16 7l5 5-5 5', list: 'M9 6h11M9 12h11M9 18h11M4.500 6h.01M4.500 12h.01M4.500 18h.01',
-  quote: 'M5 5v14M9 8h11M9 12h11M9 16h6', note: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3', star: 'M12 4l2.400 5 5.600.8-4 3.900.9 5.500L12 16.600l-4.900 2.600.9-5.500-4-3.900 5.600-.8z', out: 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9', dl: 'M12 4v11M7.500 11l4.500 4.500 4.500-4.500M5 20h14', box: 'M4 8h16v12H4zM3 4h18v4H3zM10 12h4', phone: 'M5 4h4l2 5-2.500 1.500a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z', wave: 'M4 5h16v11h-9l-5 4v-4H4z', user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.500 21c0-4 3-6.500 7.500-6.500s7.500 2.500 7.500 6.500',
+  quote: 'M5 5v14M9 8h11M9 12h11M9 16h6', cal: 'M4 6h16v14H4zM4 10.500h16M8 3v5M16 3v5', image: 'M4 5h16v14H4zM4 16l5-5 4 4 2-2 5 4M15.500 9h.01', note: 'M5 3h14v18H5zM9 8h6M9 12h6M9 16h3', star: 'M12 4l2.400 5 5.600.8-4 3.900.9 5.500L12 16.600l-4.900 2.600.9-5.500-4-3.900 5.600-.8z', out: 'M10 4H5v16h5M15 8l4 4-4 4M19 12H9', dl: 'M12 4v11M7.500 11l4.500 4.500 4.500-4.500M5 20h14', box: 'M4 8h16v12H4zM3 4h18v4H3zM10 12h4', phone: 'M5 4h4l2 5-2.500 1.500a11 11 0 0 0 5 5L15 13l5 2v4a1 1 0 0 1-1 1A15 15 0 0 1 4 5a1 1 0 0 1 1-1z', wave: 'M4 5h16v11h-9l-5 4v-4H4z', user: 'M12 4a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM4.500 21c0-4 3-6.500 7.500-6.500s7.500 2.500 7.500 6.500',
 };
 export function icon(name) {
   const NS = 'http://www.w3.org/2000/svg';
@@ -167,12 +167,12 @@ export function dialog({ title, body, cls = '', onclose }) {
   return { el, close };
 }
 // Demander « tu es sûr ? » → true / false
-export function confirmBox({ title, text, yes, danger = true }) {
+export function confirmBox({ title, text, yes, no = 'Annuler', danger = true }) {
   return new Promise((resolve) => {
     let ok = false;
     const d = dialog({
       title, cls: 'small', onclose: () => resolve(ok),
-      body: [h('p', null, text), h('div', { class: 'row end' }, btn('Annuler', () => d.close(), 'ghost'), btn(yes, () => { ok = true; d.close(); }, danger ? 'danger' : 'main'))],
+      body: [h('p', null, text), h('div', { class: 'row end' }, btn(no, () => d.close(), 'ghost'), btn(yes, () => { ok = true; d.close(); }, danger ? 'danger' : 'main'))],
     });
   });
 }

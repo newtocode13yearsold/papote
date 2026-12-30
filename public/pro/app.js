@@ -1,10 +1,11 @@
 // Papote Pro — le cœur de l'interface : connexion, navigation, barre de côté, canal, et les nouvelles du serveur.
 import { api } from '../api.js';
-import { S, A, ask, did, space, chan, person, nameOf, avatar, canPost, chanName, chanLabel, dmOthers, rememberPeople, initials } from './etat.js';
+import { S, A, ask, did, space, chan, person, nameOf, avatar, canPost, chanName, chanLabel, dmOthers, rememberPeople, logoOf } from './etat.js';
 import { h, put, fill, $, icon, iconBtn, btn, toast, menu, closePop, dayName, plural } from './outils.js';
 import { renderMsg, keyed, msgSig, composer, openThread, paintThread } from './messages.js';
 import * as V from './vues.js';
 import * as D from './dialogues.js';
+import { meetDialog, meetChanged, meetOpen, openMeet } from './agenda.js';
 import { joinHuddle, rejoinHuddle, onHuddle, onHuddleOut, onSignal, inHuddle, leaveHuddle } from './reunion.js';
 
 S.peopleRev = 0;
@@ -186,8 +187,8 @@ function paintRail() {
   fill($('rail'), h('div', { class: 'spaces' }, S.spaces.map((s) => {
     const n = spaceCount(s);
     return h('button', { type: 'button', class: `sp ${s.id === S.at.spaceId ? 'on' : ''}`, 'data-color': s.color, title: s.name, 'aria-label': `${s.name}${n ? `, ${n} non lus` : ''}`, 'aria-current': s.id === S.at.spaceId ? 'true' : null, onclick: () => A.go({ spaceId: s.id, side: true }) },
-      initials(s.name), n ? h('b', { class: 'badge' }, n > 99 ? '99+' : String(n)) : spaceNew(s) && s.id !== S.at.spaceId ? h('i', { class: 'new' }) : null);
-  }), S.invites.map((i) => h('button', { type: 'button', class: 'sp wait', 'data-color': i.color, title: `${i.by} t’invite dans ${i.name}`, 'aria-label': `Invitation : ${i.name}`, onclick: () => D.joinDialog(i.code) }, initials(i.name), h('i', { class: 'new' }))), h('button', { type: 'button', class: 'sp add', title: 'Ajouter un espace', 'aria-label': 'Ajouter un espace', onclick: (e) => menu(e.currentTarget, [{ icon: 'plus', label: 'Créer un espace', run: D.newSpaceDialog }, { icon: 'link', label: 'Rejoindre avec un lien', run: () => D.joinDialog() }]) }, icon('plus'))),
+      logoOf(s), n ? h('b', { class: 'badge' }, n > 99 ? '99+' : String(n)) : spaceNew(s) && s.id !== S.at.spaceId ? h('i', { class: 'new' }) : null);
+  }), S.invites.map((i) => h('button', { type: 'button', class: 'sp wait', 'data-color': i.color, title: `${i.by} t’invite dans ${i.name}`, 'aria-label': `Invitation : ${i.name}`, onclick: () => D.joinDialog(i.code) }, logoOf(i), h('i', { class: 'new' }))), h('button', { type: 'button', class: 'sp add', title: 'Ajouter un espace', 'aria-label': 'Ajouter un espace', onclick: (e) => menu(e.currentTarget, [{ icon: 'plus', label: 'Créer un espace', run: D.newSpaceDialog }, { icon: 'link', label: 'Rejoindre avec un lien', run: () => D.joinDialog() }]) }, icon('plus'))),
   h('a', { class: 'home', href: '/?amis', title: 'Papote, pour les amis', 'aria-label': 'Aller sur Papote, pour les amis' }, icon('wave')));
 }
 
@@ -274,12 +275,15 @@ function paintHead() {
   if (!c || !cur.head) return;
   const o = c.kind === 'dm' ? dmOthers(c) : [];
   const live = S.huddles[c.id];
+  const due = !live && c.meets.some(meetOpen); // une réunion prévue commence
   const solo = o.length === 1 ? person(o[0]) : null;
   fill(cur.head, backBtn(),
     h('button', { type: 'button', class: 'plainbtn ttl', title: 'Infos et membres', onclick: () => A.pane(S.at.pane?.type === 'info' ? null : solo ? { type: 'person', uid: o[0] } : { type: 'info' }) },
       solo ? avatar(o[0], '', true) : icon(c.kind === 'dm' ? (o.length ? 'people' : 'note') : c.archived ? 'box' : c.kind === 'private' ? 'lock' : 'hash'),
       h('span', null, h('strong', null, chanName(c)), h('small', null, c.kind === 'dm' ? (solo ? `${solo.emoji} ${solo.status}`.trim() || solo.title : o.length ? plural(c.members.length, 'personne') : 'Tes notes : personne d’autre ne les voit') : c.topic || 'Ajoute un sujet'))),
-    c.joined ? h('button', { type: 'button', class: `btn small ${live ? 'mark' : 'ghost'}`, title: live ? live.members.map((m) => nameOf(m.uid)).join(', ') : 'Lancer une réunion', disabled: inHuddle(c.id) || c.archived, onclick: () => joinHuddle(c.id) }, icon('head'), h('span', { class: 'hide-s' }, inHuddle(c.id) ? 'En réunion' : live ? `Rejoindre (${live.members.length})` : 'Réunion')) : null,
+    c.joined ? h('button', { type: 'button', class: `btn small ${live || due ? 'mark' : 'ghost'}`, title: live ? live.members.map((m) => nameOf(m.uid)).join(', ') : due ? 'Entrer dans la réunion' : 'Lancer ou prévoir une réunion', 'aria-haspopup': live || due ? null : 'menu', disabled: inHuddle(c.id) || c.archived,
+      onclick: (e) => (live || due ? joinHuddle(c.id) : menu(e.currentTarget, [{ icon: 'head', label: 'Lancer maintenant', run: () => joinHuddle(c.id) }, { icon: 'cal', label: 'Prévoir pour plus tard…', run: () => meetDialog({ channelId: c.id }) }])) },
+    icon('head'), h('span', { class: 'hide-s' }, inHuddle(c.id) ? 'En réunion' : live ? `Rejoindre (${live.members.length})` : due ? 'Rejoindre' : 'Réunion')) : null,
     iconBtn('search', 'Chercher ici', () => D.searchDialog('', c.id), 'hide-s'),
     h('button', { type: 'button', class: 'btn small ghost', title: 'Infos et membres', 'aria-label': `${plural(c.members.length, 'membre')} : infos`, onclick: () => A.pane(S.at.pane?.type === 'info' ? null : { type: 'info' }) }, icon('people'), String(c.members.length)));
 }
@@ -445,7 +449,7 @@ A.openTask = async (id) => {
 
 // ---------- Actions partagées ----------
 Object.assign(A, {
-  joinHuddle, taskDialog: V.taskDialog, remindDialog: D.remindDialog, reportDialog: D.reportDialog, pollDialog: D.pollDialog, scheduleDialog: D.scheduleDialog,
+  joinHuddle, meetDialog, taskDialog: V.taskDialog, remindDialog: D.remindDialog, reportDialog: D.reportDialog, pollDialog: D.pollDialog, scheduleDialog: D.scheduleDialog,
   statusDialog: D.statusDialog, inviteDialog: D.inviteDialog, inviteCards: D.inviteCards, profileDialog: D.profileDialog, newChanDialog: D.newChanDialog,
   paintMsgs: () => cur.paint?.(),
   typing: (channelId, parentId) => api.call('typing', { channelId, parentId }).catch(() => {}),
@@ -638,6 +642,17 @@ function onEvent(ev) {
       return sideNews();
     }
     case 'taskGone': if (S.tasks[ev.spaceId]) S.tasks[ev.spaceId] = S.tasks[ev.spaceId].filter((t) => t.id !== ev.id); cur.paintTasks?.(); return sideNews();
+    case 'meet': case 'meetGone': case 'meetSoon': {
+      const c = chan(ev.meet?.channelId || ev.channelId), id = ev.meet?.id || ev.id;
+      if (!c) return;
+      if (ev.t === 'meetSoon') { const m = c.meets.find((x) => x.id === id); if (m && started) toast(`${m.title} commence ${m.at > Date.now() + 3e4 ? `dans ${Math.round((m.at - Date.now()) / 6e4)} min` : 'maintenant'}`, { label: 'Voir', run: () => openMeet(id) }); }
+      else c.meets = [...c.meets.filter((x) => x.id !== id), ...(ev.meet ? [ev.meet] : [])];
+      if (!started) return;
+      meetChanged(id);
+      if (S.at.channelId === c.id) { paintHead(); cur.paint?.(); }
+      cur.paintSide?.();
+      return;
+    }
     case 'note': cur.onNote?.(ev); return;
     case 'huddle': onHuddle(ev); if (started) { sideNews(); paintHead(); } return;
     case 'huddleOut': return onHuddleOut(ev);
@@ -658,7 +673,7 @@ document.addEventListener('visibilitychange', () => {
   else { if (away) { away = false; api.call('back').catch(() => {}); } cur.markRead?.(); }
 });
 // Les heures (« il y a 5 min », fin d'une pause…) se remettent à jour toutes seules
-setInterval(() => { if (started && document.visibilityState === 'visible') { paintSide(); cur.paintSide?.(); } }, 60e3);
+setInterval(() => { if (started && document.visibilityState === 'visible') { paintSide(); paintHead(); cur.paint?.(); cur.paintSide?.(); } }, 60e3);
 
 // ---------- Raccourcis clavier ----------
 document.addEventListener('keydown', (e) => {
