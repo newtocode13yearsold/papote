@@ -12,7 +12,7 @@ import {
   enc, b64url, unb64url, randomId, cut, Refuse, must, pushSubOk, newVapid, readVapid, sendPush,
 } from './outils.js';
 import { proRoute } from './pro.js';
-import { POINTS, itemById } from '../public/boutique.js';
+import { POINTS, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
 export { Pro } from './pro.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -904,7 +904,7 @@ export class Papote extends DurableObject {
   shopOf(uid) {
     return {
       points: this.pointsOf(uid),
-      owned: this.all('SELECT item FROM purchases WHERE uid = ?', uid).map((r) => r.item),
+      owned: this.all('SELECT item FROM purchases WHERE uid = ? ORDER BY at', uid).map((r) => r.item),
       worn: readWorn(this.one('SELECT worn FROM users WHERE uid = ?', uid)?.worn),
     };
   }
@@ -2635,20 +2635,27 @@ const OPS = {
     return { status };
   },
 
-  // 🛍️ Acheter un article de la boutique avec mes points (on le porte tout de suite)
+  // 🛍️ Acheter un article de la boutique avec mes points (on le porte tout de suite). Avec le Pass, c'est gratuit.
   buy(uid, { item }) {
     const it = itemById(item);
     must(it, 'not-found');
     must(!this.owns(uid, it.id), 'already-bought');
-    must(this.pointsOf(uid) >= it.price, 'not-enough-points');
-    this.sql.exec('UPDATE users SET points = points - ? WHERE uid = ?', it.price, uid);
-    this.sql.exec('INSERT INTO purchases (uid, item, price, at) VALUES (?, ?, ?, ?)', uid, it.id, it.price, Date.now());
-    return OPS.wear.call(this, uid, { item: it.id, on: true });
+    const hasPass = this.owns(uid, PASS.id);
+    const now = Date.now();
+    must(onSale(it, hasPass, now), 'season-over');
+    const price = priceFor(it, hasPass);
+    must(this.pointsOf(uid) >= price, 'not-enough-points');
+    this.sql.exec('UPDATE users SET points = points - ? WHERE uid = ?', price, uid);
+    this.sql.exec('INSERT INTO purchases (uid, item, price, at) VALUES (?, ?, ?, ?)', uid, it.id, price, now);
+    if (it.id !== PASS.id) return OPS.wear.call(this, uid, { item: it.id, on: true });
+    const shop = this.shopOf(uid); // le Pass ne se porte pas : mes amis n'ont rien à voir
+    this.sendTo([uid], { t: 'shop', shop });
+    return shop;
   },
   // Porter un article acheté, ou l'enlever (il reste à moi)
   wear(uid, { item, on }) {
     const it = itemById(item);
-    must(it && this.owns(uid, it.id), 'not-found');
+    must(it && KINDS.some((k) => k.id === it.kind) && this.owns(uid, it.id), 'not-found');
     const { worn } = this.shopOf(uid);
     if (on) worn[it.kind] = it.id;
     else if (worn[it.kind] === it.id) delete worn[it.kind];

@@ -1182,13 +1182,18 @@ input[readonly] { opacity: .75; }
 .shop .settings-head { gap: 8px; }
 .shop-balance { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 15px; font-variant-numeric: tabular-nums; }
 .shop-stage { flex: none; display: flex; align-items: center; gap: 20px; padding: 22px 24px; background: var(--bg); border-bottom: 1px solid var(--line); }
-.shop-me { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.shop-me { flex: 1; min-width: 0; min-height: 90px; display: flex; flex-direction: column; justify-content: center; align-items: flex-start; gap: 6px; } /* assez haut pour toutes les bulles */
 .shop-me > strong { font-size: 18px; max-width: 100%; }
 .shop-me .bubble { max-width: 100%; }
 .shop-buy { flex: none; display: flex; align-items: center; gap: 12px; min-height: 62px; padding: 10px 20px; }
 .shop-buy p { flex: 1; margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; }
 .shop-tabs { flex: none; margin: 0 20px; }
-.shop-grid { flex: 1; min-height: 130px; overflow-y: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start; gap: 8px; padding: 12px 20px; }
+/* Deuxième rangée, dans « Boutique » : la sorte d'article */
+.shop-kinds { flex: none; display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; margin: 4px 20px 0; border-bottom: 1px solid var(--line); }
+.shop-kinds button { padding: 10px 4px; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; background: none; color: var(--muted); font-size: 14px; font-weight: 600; }
+.shop-kinds button:hover { color: var(--text); }
+.shop-kinds button[aria-pressed="true"] { border-bottom-color: var(--accent); color: var(--accent-text); }
+.shop-grid { flex: 1; min-height: 130px; overflow-y: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: max-content; align-content: start; gap: 8px; padding: 12px 20px; }
 .shop-grid[data-kind="badge"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .shop-item {
   display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 6px 6px 10px;
@@ -1196,6 +1201,24 @@ input[readonly] { opacity: .75; }
 }
 .shop-item:hover { background: var(--panel-2); }
 .shop-item[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+/* Dans « Saison » et « Mes objets » : un titre par partie, et une phrase, sur toute la largeur */
+.shop-part, .shop-note { grid-column: 1 / -1; margin: 0; }
+.shop-part { margin-top: 10px; font-size: 15px; }
+.shop-note { color: var(--muted); font-size: 14px; line-height: 1.45; }
+/* Le Pass : un ticket doré, avec ses deux encoches */
+.shop-pass {
+  grid-column: 1 / -1; position: relative; flex-direction: row; justify-content: space-between; gap: 0; padding: 0; overflow: hidden;
+  border-color: #c98a00; background: linear-gradient(100deg, #ffd65c, #f7b52b 60%, #ffdf80); color: #3d2500; text-align: left;
+}
+.shop-pass:hover { background: linear-gradient(100deg, #ffdc70, #fabd3c 60%, #ffe492); }
+.shop-pass-text { display: grid; gap: 2px; min-width: 0; padding: 12px 14px; font-size: 13px; line-height: 1.35; }
+.shop-pass-text strong { font-size: 16px; }
+.shop-pass .shop-price { position: relative; flex: none; align-self: stretch; justify-content: center; min-width: 96px; padding: 0 14px; border-left: 2px dashed #3d250066; color: inherit; font-size: 14px; font-weight: 700; }
+.shop-pass .shop-price::before, .shop-pass .shop-price::after { content: ''; position: absolute; left: -8px; width: 14px; height: 14px; border: 1px solid #c98a00; border-radius: 50%; background: var(--panel); }
+.shop-pass .shop-price::before { top: -8px; }
+.shop-pass .shop-price::after { bottom: -8px; }
+.shop-pass .shop-price.mine, .shop-pass .shop-price.short { color: inherit; }
+.shop-pass .coin { fill: #7a4a00; }
 .shop-look { display: grid; place-items: center; width: 100%; height: 64px; min-width: 0; }
 .shop-look strong { max-width: 100%; font-size: 16px; }
 .shop-look .bubble { max-width: 100%; align-self: center; font-size: 14px; padding: 7px 12px; animation: none; }
@@ -1288,6 +1311,69 @@ input[readonly] { opacity: .75; }
     radial-gradient(circle, #ffffffe6 .9px, transparent 1.5px) 9px 2px / 43px 6px repeat-x, radial-gradient(circle, #ffffffb3 .8px, transparent 1.4px) 24px calc(100% - 2px) / 31px 6px repeat-x,
     linear-gradient(135deg, #1a1048, #4c1d7d 55%, #14306b);
 }
+
+/* ----- Saison : Noël collector ----- */
+.avatar[data-cadre="cadre-sucredorge"] { --ring: 4px; --cadre: repeating-conic-gradient(#d81e34 0 16deg, #fff0f1 16deg 23deg, #f0566a 23deg 27deg, #fff0f1 27deg 36deg); }
+.avatar.big[data-cadre="cadre-sucredorge"] { --ring: 7px; }
+/* Du houx, avec quatre baies rouges (--b = le bord du rond, --d = à 45°) */
+.avatar[data-cadre="cadre-houx"] {
+  --ring: 5px; --b: calc(var(--ring) / 2); --d: calc(.707 * (50% - var(--b)));
+  --baie: #e11d2e calc(var(--ring) * .42), transparent calc(var(--ring) * .42 + .6px);
+  --cadre:
+    radial-gradient(circle at calc(50% + var(--d)) calc(50% + var(--d)), var(--baie)), radial-gradient(circle at calc(50% - var(--d)) calc(50% + var(--d)), var(--baie)),
+    radial-gradient(circle at calc(50% + var(--d)) calc(50% - var(--d)), var(--baie)), radial-gradient(circle at calc(50% - var(--d)) calc(50% - var(--d)), var(--baie)),
+    repeating-conic-gradient(#14532d 0 6deg, #1f8a4c 6deg 13deg, #35b56f 13deg 18deg);
+}
+.avatar.big[data-cadre="cadre-houx"] { --ring: 9px; }
+/* Une guirlande : elle tourne d'une ampoule à la fois, donc les couleurs changent mais pas les places */
+.avatar[data-cadre="cadre-guirlande"] {
+  --ring: 5px;
+  --cadre:
+    repeating-conic-gradient(from -8deg, #ff3b4e 0 16deg, transparent 16deg 45deg, #ffc928 45deg 61deg, transparent 61deg 90deg, #29b765 90deg 106deg, transparent 106deg 135deg, #3b9dff 135deg 151deg, transparent 151deg 180deg),
+    radial-gradient(closest-side, transparent calc(100% - var(--ring) * .7), #1f5a3a calc(100% - var(--ring) * .7 + .5px) calc(100% - var(--ring) * .35), transparent calc(100% - var(--ring) * .35 + .5px));
+}
+.avatar.big[data-cadre="cadre-guirlande"] { --ring: 8px; }
+.avatar[data-cadre="cadre-guirlande"]::before { animation: spin 6.4s steps(8) infinite; }
+.pseudo[data-pseudo="pseudo-lutin"] { background-image: repeating-linear-gradient(115deg, var(--colors)); --colors: #b91c1c 0 8px, #15703a 8px 16px; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-lutin"] { --colors: #ff8080 0 8px, #4ade80 8px 16px; }
+.bubble[data-bulle="bulle-pull"] {
+  --ink: #ffffff; --paper: #a81c2b;
+  background:
+    linear-gradient(135deg, #ffffffd9 25%, transparent 25.5%) 0 0 / 10px 10px repeat-x, linear-gradient(225deg, #ffffffd9 25%, transparent 25.5%) 0 0 / 10px 10px repeat-x,
+    linear-gradient(45deg, #ffffffd9 25%, transparent 25.5%) 0 100% / 10px 10px repeat-x, linear-gradient(315deg, #ffffffd9 25%, transparent 25.5%) 0 100% / 10px 10px repeat-x,
+    repeating-linear-gradient(90deg, #0000001a 0 1px, transparent 1px 5px), #a81c2b;
+}
+:root .bubble[data-bulle="bulle-pull"]:not(.media) { padding-top: 12px; padding-bottom: 12px; }
+.bubble[data-bulle="bulle-neige"] {
+  --ink: #ffffff; --paper: #1d4f8c;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='46' height='16' viewBox='0 0 46 16' fill='none' stroke='%23fff' stroke-linecap='round'%3E%3Cpath stroke-width='1.2' d='M11 3v10M6.7 5.5l8.6 5M6.7 10.5l8.6-5'/%3E%3Cpath stroke-width='2.4' d='M27 4.5h0M35 11h0M42 5h0M22 12h0'/%3E%3C/svg%3E") 6px 7px / 46px 16px repeat-x, radial-gradient(ellipse 13px 7px at 50% 0, #fff 96%, transparent) 0 0 / 21px 8px repeat-x, linear-gradient(#17406f, #2a69ad);
+}
+:root .bubble[data-bulle="bulle-neige"]:not(.media) { padding-top: 26px; }
+
+/* ----- Saison : Nouvel An 2027 ----- */
+/* Une horloge : douze traits dorés, et celui de minuit plus gros */
+.avatar[data-cadre="cadre-minuit"] { --ring: 5px; --cadre: conic-gradient(from -9deg, #fff6d6 18deg, transparent 0), repeating-conic-gradient(from -3deg, #ffcb45 0 6deg, #182260 6deg 30deg); }
+.avatar.big[data-cadre="cadre-minuit"] { --ring: 8px; }
+.avatar[data-cadre="cadre-artifice"] {
+  --ring: 6px;
+  --cadre: repeating-conic-gradient(from -4deg, #ff4568 0 8deg, transparent 8deg 15deg, #ffb703 15deg 23deg, transparent 23deg 30deg, #17b897 30deg 38deg, transparent 38deg 45deg, #8b5cf6 45deg 53deg, transparent 53deg 60deg);
+}
+.avatar.big[data-cadre="cadre-artifice"] { --ring: 10px; }
+.avatar[data-cadre="cadre-artifice"]::before { animation: burst 1.8s ease-out infinite; }
+@keyframes burst { 0% { transform: scale(.9); opacity: .4; } 40% { transform: scale(1); opacity: 1; } 70% { opacity: 1; } 100% { transform: scale(1); opacity: .4; } }
+.pseudo[data-pseudo="pseudo-paillettes"] { background-image: radial-gradient(circle, var(--dots) .9px, transparent 1.5px), linear-gradient(90deg, var(--colors)); background-size: 7px 5px, auto; --dots: #f0a800; --colors: #5b21b6, #a21caf, #5b21b6; animation: glitter 1.6s steps(4) infinite; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-paillettes"] { --dots: #ffe9a3; --colors: #b79bff, #f39be8, #b79bff; }
+@keyframes glitter { to { background-position: 7px 5px, 0 0; } }
+.bubble[data-bulle="bulle-confettis"] { --ink: #35264d; --paper: #fffaf0; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='8' viewBox='0 0 64 8'%3E%3Cpath fill='%23e5484d' d='M3 2l4 1-1 2.5-4-1z'/%3E%3Ccircle cx='15' cy='5.5' r='1.6' fill='%232a9d8f'/%3E%3Cpath fill='%23f4a300' d='M23 5l3-3 1.8 1.8-3 3z'/%3E%3Cpath fill='%236d4aff' d='M34 2h4.5v2.2H34z'/%3E%3Ccircle cx='46' cy='3' r='1.6' fill='%23e5484d'/%3E%3Cpath fill='%231c8fe0' d='M54 6l1.5-4 2.2.8-1.5 4z'/%3E%3C/svg%3E") 4px 3px / 64px 8px repeat-x, url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='8' viewBox='0 0 64 8'%3E%3Cpath fill='%23e5484d' d='M3 2l4 1-1 2.5-4-1z'/%3E%3Ccircle cx='15' cy='5.5' r='1.6' fill='%232a9d8f'/%3E%3Cpath fill='%23f4a300' d='M23 5l3-3 1.8 1.8-3 3z'/%3E%3Cpath fill='%236d4aff' d='M34 2h4.5v2.2H34z'/%3E%3Ccircle cx='46' cy='3' r='1.6' fill='%23e5484d'/%3E%3Cpath fill='%231c8fe0' d='M54 6l1.5-4 2.2.8-1.5 4z'/%3E%3C/svg%3E") -26px calc(100% - 3px) / 64px 8px repeat-x, #fffaf0; }
+:root .bubble[data-bulle="bulle-confettis"]:not(.media) { padding-top: 14px; padding-bottom: 13px; }
+.bubble[data-bulle="bulle-artifice"] { --ink: #fff4d6; --paper: #150c38; background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='76' height='46' viewBox='0 0 76 46' fill='none' stroke-width='1.6' stroke-linecap='round'%3E%3Cpath stroke='%23ffd257' d='M59.0 16.0L67.0 16.0M58.3 18.5L65.3 22.5M56.5 20.3L60.5 27.3M54.0 21.0L54.0 29.0M51.5 20.3L47.5 27.3M49.7 18.5L42.7 22.5M49.0 16.0L41.0 16.0M49.7 13.5L42.7 9.5M51.5 11.7L47.5 4.7M54.0 11.0L54.0 3.0M56.5 11.7L60.5 4.7M58.3 13.5L65.3 9.5'/%3E%3Cpath stroke='%23ff6b8b' d='M69.5 20.1L72.4 20.9M65.3 27.3L67.4 29.4M58.1 31.5L58.9 34.4M49.9 31.5L49.1 34.4M42.7 27.3L40.6 29.4M38.5 20.1L35.6 20.9M38.5 11.9L35.6 11.1M42.7 4.7L40.6 2.6M49.9 0.5L49.1 -2.4M58.1 0.5L58.9 -2.4M65.3 4.7L67.4 2.6M69.5 11.9L72.4 11.1'/%3E%3Cpath stroke='%235ad1ff' d='M25.0 30.0L30.0 30.0M24.3 31.9L28.1 35.1M22.5 33.0L23.4 37.9M20.5 32.6L18.0 36.9M19.2 31.0L14.5 32.7M19.2 29.0L14.5 27.3M20.5 27.4L18.0 23.1M22.5 27.0L23.4 22.1M24.3 28.1L28.1 24.9'/%3E%3Cpath stroke='%23c9a6ff' d='M31.9 33.6L33.3 34.1M27.2 39.1L28.0 40.4M20.2 40.3L19.9 41.8M14.0 36.7L12.8 37.7M11.5 30.0L10.0 30.0M14.0 23.3L12.8 22.3M20.2 19.7L19.9 18.2M27.2 20.9L28.0 19.6M31.9 26.4L33.3 25.9'/%3E%3C/svg%3E") 100% 0 / 76px 46px no-repeat, linear-gradient(160deg, #0f0a2c, #2b1260); }
+:root .bubble[data-bulle="bulle-artifice"]:not(.media) { padding-right: 76px; min-height: 48px; }
+:root .shop-look .bubble[data-bulle="bulle-artifice"] { padding-right: 36px; min-height: 0; background-size: 38px 23px, auto; }
+/* « 2027 » n'est pas un emoji : une petite plaque dorée */
+[data-badge="badge-2027"] { padding: .2em .4em; border-radius: .4em; background: linear-gradient(120deg, #ffe08a, #f2a900); color: #3d2500; font-weight: 800; font-variant-numeric: tabular-nums; }
+.badge[data-badge="badge-2027"] { font-size: .7em; }
+.shop-emoji[data-badge="badge-2027"] { font-size: 20px; }
+
 @media (prefers-reduced-motion: reduce) {
-  .gain, .avatar[data-cadre="cadre-arcenciel"]::before { animation-duration: 0s; animation-iteration-count: 1; }
+  .gain, .avatar[data-cadre]::before, .pseudo { animation-duration: 0s !important; animation-iteration-count: 1 !important; }
 }

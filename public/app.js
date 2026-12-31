@@ -3,7 +3,7 @@
 // comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
 import { api, newId } from './api.js';
 import { findDanger } from './safety.js';
-import { POINTS, KINDS, ITEMS, itemById } from './boutique.js';
+import { POINTS, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
 
 const $ = (id) => document.getElementById(id);
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -85,8 +85,14 @@ function paintName(el, name, worn) {
   const text = mk('span', 'pseudo', name);
   text.dataset.pseudo = worn.pseudo || '';
   who.append(text);
-  if (badge) who.append(mk('span', 'badge', badge.emoji));
+  if (badge) who.append(badgeEl('badge', badge));
   el.replaceChildren(who);
+}
+
+function badgeEl(cls, badge) {
+  const b = mk('span', cls, badge.emoji);
+  b.dataset.badge = badge.id;
+  return b;
 }
 
 function toDate(ts) { return typeof ts === 'number' ? new Date(ts) : new Date(); }
@@ -149,6 +155,7 @@ function friendlyError(err) {
     empty: 'Le message est vide.',
     'already-bought': 'Tu l’as déjà acheté.',
     'not-enough-points': 'Tu n’as pas assez de points.',
+    'season-over': 'La saison est finie : cet objet n’est plus en vente.',
   };
   return map[code] || 'Oups, une erreur est survenue. Réessaie.';
 }
@@ -5992,8 +5999,11 @@ function refreshScheduleDialog() {
 // ---------- Points et boutique ----------
 // Les règles et les articles sont dans boutique.js. C'est le serveur qui compte les points et qui vend.
 const shopDialog = $('shopDialog');
-let shopKind = KINDS[0].id; // l'onglet ouvert
-let shopPick = null;        // l'article qu'on essaie
+const SHOP_TABS = [{ id: 'boutique', name: 'Boutique' }, { id: 'saison', name: 'Saison' }, { id: 'mes', name: 'Mes objets' }];
+let shopTab = SHOP_TABS[0].id; // l'onglet ouvert
+let shopKind = KINDS[0].id;    // dans « Boutique » : cadres, pseudos, bulles ou badges
+let shopPick = null;           // l'article qu'on essaie
+const hasPass = () => shop.owned.includes(PASS.id);
 
 function pointsLabel(n) { return `${n.toLocaleString('fr-FR')} point${n > 1 ? 's' : ''}`; }
 function paintPoints() {
@@ -6034,22 +6044,71 @@ function openShop() {
   $('shopGrid').scrollTop = 0;
 }
 function paintShop() {
-  $('shopTabs').replaceChildren(...KINDS.map((k) => {
-    const b = mk('button', '', k.name);
+  paintShopTabs($('shopTabs'), SHOP_TABS, shopTab, (id) => { shopTab = id; });
+  paintShopTabs($('shopKinds'), KINDS, shopKind, (id) => { shopKind = id; });
+  $('shopKinds').hidden = shopTab !== 'boutique';
+  const grid = $('shopGrid');
+  grid.dataset.kind = shopTab === 'boutique' ? shopKind : '';
+  if (shopTab === 'saison') grid.replaceChildren(...seasonTiles());
+  else if (shopTab === 'mes') grid.replaceChildren(...myTiles());
+  else grid.replaceChildren(...(hasPass() ? [] : [passTile()]), ...ITEMS.filter((it) => it.kind === shopKind && !it.season).map(shopTile));
+  paintStage();
+}
+function paintShopTabs(row, list, current, pick) {
+  row.replaceChildren(...list.map((t) => {
+    const b = mk('button', '', t.name);
     b.type = 'button';
-    b.setAttribute('aria-pressed', String(k.id === shopKind));
+    b.setAttribute('aria-pressed', String(t.id === current));
     b.onclick = () => {
-      shopKind = k.id;
+      pick(t.id);
       shopPick = null;
       paintShop();
       $('shopGrid').scrollTop = 0;
-      $('shopTabs').querySelector('[aria-pressed="true"]').focus();
+      row.querySelector('[aria-pressed="true"]').focus();
     };
     return b;
   }));
-  $('shopGrid').dataset.kind = shopKind;
-  $('shopGrid').replaceChildren(...ITEMS.filter((it) => it.kind === shopKind).map(shopTile));
-  paintStage();
+}
+// Un titre, puis ses articles (rien du tout s'il n'y en a pas)
+function shopPart(name, items) {
+  return items.length ? [mk('h3', 'shop-part', name), ...items.map(shopTile)] : [];
+}
+// Onglet « Saison » : les objets collector, tant que la vente est ouverte (ou toujours, avec le Pass)
+function seasonTiles() {
+  const pass = hasPass();
+  const forSale = ITEMS.filter((it) => it.season && onSale(it, pass, serverNow()));
+  if (!forSale.length) return [mk('p', 'shop-note', 'La saison est finie. Si tu as acheté des objets collector, ils sont toujours dans « Mes objets ».')];
+  const until = new Date(SEASON.until).toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', timeZone: 'UTC' });
+  const old = forSale.filter((it) => !SEASON.parts.some((p) => p.id === it.season));
+  return [
+    mk('p', 'shop-note', !pass ? `En vente jusqu’au ${until}. Après, seuls ceux qui les ont les gardent.`
+      : forSale.some((it) => onSale(it, false, serverNow())) ? `En vente jusqu’au ${until}. Avec ton Pass, ils sont gratuits, même après.`
+        : 'La vente est finie, mais avec ton Pass ils restent gratuits.'),
+    ...SEASON.parts.flatMap((p) => shopPart(p.name, forSale.filter((it) => it.season === p.id))),
+    ...shopPart('Saisons passées', old),
+  ];
+}
+// Onglet « Mes objets » : tout ce que j'ai acheté, rangé par sorte
+function myTiles() {
+  const mine = ITEMS.filter((it) => shop.owned.includes(it.id));
+  const top = hasPass() ? [passTile()] : [];
+  if (!mine.length) return [...top, mk('p', 'shop-note', 'Tu n’as pas encore d’objet. Tout ce que tu achètes arrive ici.')];
+  return [
+    ...top,
+    mk('p', 'shop-note', `Tu as ${mine.length} objet${mine.length > 1 ? 's' : ''} sur ${ITEMS.length}.`),
+    ...KINDS.flatMap((k) => shopPart(k.name, mine.filter((it) => it.kind === k.id))),
+  ];
+}
+// Le Pass : un grand ticket, sur toute la largeur
+function passTile() {
+  const b = mk('button', 'shop-item shop-pass');
+  b.type = 'button';
+  b.dataset.item = PASS.id;
+  const text = mk('span', 'shop-pass-text');
+  text.append(mk('strong', '', PASS.name), mk('span', '', `Les ${ITEMS.length} objets gratuits, et tous les prochains`));
+  b.append(text, shopState(PASS));
+  b.onclick = () => { shopPick = PASS.id; paintStage(); };
+  return b;
 }
 // Un article : son dessin, son nom, et son prix (ou « À toi », « Porté »)
 function shopTile(it) {
@@ -6061,35 +6120,48 @@ function shopTile(it) {
   if (it.kind === 'cadre') { const av = mk('span', 'avatar'); paintAvatar(av, me.username, me.uid, worn); look.append(av); }
   if (it.kind === 'pseudo') { const n = mk('strong'); paintName(n, me.username, worn); look.append(n); }
   if (it.kind === 'bulle') { const bub = mk('span', 'bubble', 'Salut !'); bub.dataset.bulle = it.id; look.append(bub); }
-  if (it.kind === 'badge') look.append(mk('span', 'shop-emoji', it.emoji));
-  const state = mk('span', 'shop-price');
-  if (shop.worn[it.kind] === it.id) { state.textContent = 'Porté'; state.classList.add('on'); }
-  else if (shop.owned.includes(it.id)) { state.textContent = 'À toi'; state.classList.add('mine'); }
-  else {
-    state.innerHTML = ICON_COIN;
-    state.append(it.price.toLocaleString('fr-FR'));
-    if (it.price > shop.points) state.classList.add('short');
-  }
-  b.append(look, mk('span', 'shop-label', it.name), state);
+  if (it.kind === 'badge') look.append(badgeEl('shop-emoji', it));
+  b.append(look, mk('span', 'shop-label', it.name), shopState(it));
   b.onclick = () => { shopPick = it.id; paintStage(); };
   return b;
+}
+// Son prix, ou « Gratuit » (avec le Pass), « À toi », « Porté »
+function shopState(it) {
+  const state = mk('span', 'shop-price');
+  const price = priceFor(it, hasPass());
+  if (shop.worn[it.kind] === it.id) { state.textContent = 'Porté'; state.classList.add('on'); }
+  else if (shop.owned.includes(it.id)) { state.textContent = 'À toi'; state.classList.add('mine'); }
+  else if (!price) state.textContent = 'Gratuit';
+  else {
+    state.innerHTML = ICON_COIN;
+    state.append(price.toLocaleString('fr-FR'));
+    if (price > shop.points) state.classList.add('short');
+  }
+  return state;
 }
 // En haut : moi, avec l'article que j'essaie, et le bouton pour l'acheter ou le porter
 function paintStage(msg = '') {
   const it = itemById(shopPick);
-  const worn = it ? { ...shop.worn, [it.kind]: it.id } : shop.worn;
+  const wearable = !!it && it.id !== PASS.id; // le Pass ne se porte pas
+  const worn = wearable ? { ...shop.worn, [it.kind]: it.id } : shop.worn;
   paintAvatar($('shopAvatar'), me.username, me.uid, worn);
   paintName($('shopName'), me.username, worn);
   $('shopBubble').dataset.bulle = worn.bulle || '';
-  for (const b of $('shopGrid').children) b.setAttribute('aria-pressed', String(b.dataset.item === shopPick));
+  for (const b of $('shopGrid').querySelectorAll('.shop-item')) b.setAttribute('aria-pressed', String(b.dataset.item === shopPick));
   const act = $('shopAct');
-  act.hidden = !it;
+  const owned = !!it && shop.owned.includes(it.id);
+  act.hidden = !it || (owned && !wearable);
   act.disabled = false;
-  if (!it) { $('shopMsg').textContent = msg || 'Touche un article pour l’essayer.'; return; }
-  const owned = shop.owned.includes(it.id);
-  const missing = it.price - shop.points;
-  $('shopMsg').textContent = msg || (owned ? `${it.name} est à toi.` : missing > 0 ? `Il te manque ${pointsLabel(missing)}.` : `${it.name} : ${pointsLabel(it.price)}.`);
-  act.textContent = !owned ? 'Acheter' : shop.worn[it.kind] === it.id ? 'Enlever' : 'Porter';
+  if (!it) {
+    $('shopMsg').textContent = msg || (shopTab === 'mes' ? 'Touche un objet pour le porter ou l’enlever.' : 'Touche un article pour l’essayer.');
+    return;
+  }
+  const price = priceFor(it, hasPass());
+  const missing = price - shop.points;
+  $('shopMsg').textContent = msg || (owned ? `${it.name} est à toi.`
+    : !price ? `${it.name} : gratuit avec ton Pass.`
+      : missing > 0 ? `Il te manque ${pointsLabel(missing)}.` : `${it.name} : ${pointsLabel(price)}.`);
+  act.textContent = !owned ? (price ? 'Acheter' : 'Prendre') : shop.worn[it.kind] === it.id ? 'Enlever' : 'Porter';
   if (!owned && missing > 0) act.disabled = true;
 }
 $('shopAct').addEventListener('click', async () => {
@@ -6103,7 +6175,7 @@ $('shopAct').addEventListener('click', async () => {
     if (owned) await api.call('wear', { item: it.id, on });
     else await api.call('buy', { item: it.id });
     if (!on) shopPick = null;
-    paintStage(!owned ? `${it.name} est à toi ! Tes amis le voient déjà.` : on ? `Tu portes ${it.name}.` : `${it.name} est rangé, il reste à toi.`);
+    paintStage(it.id === PASS.id ? 'Le Pass est à toi ! Maintenant, tout est gratuit.' : !owned ? `${it.name} est à toi ! Tes amis le voient déjà.` : on ? `Tu portes ${it.name}.` : `${it.name} est rangé, il reste à toi.`);
   } catch (err) {
     console.error(err);
     paintStage(friendlyError(err));

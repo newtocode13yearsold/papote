@@ -17,6 +17,21 @@ export const KINDS = [
   { id: 'badge', name: 'Badges' },
 ];
 
+// Le Pass : l'article le plus cher. Quand on l'a, tout le reste est gratuit, même les objets de saison
+// (les prochains aussi, et ceux dont la vente est finie). Il ne se porte pas.
+export const PASS = { id: 'pass-boutique', kind: 'pass', name: 'Pass Boutique', price: 10000 };
+
+// L'onglet « Saison » : des objets collector, vendus jusqu'au soir de cette date (à minuit, heure universelle).
+// Après, on ne peut plus les acheter, mais ceux qui les ont les gardent pour toujours.
+// Prochaine saison : change la date et les parties, et ajoute des articles avec leur « season » (sans effacer les anciens).
+export const SEASON = {
+  until: '2027-01-31',
+  parts: [
+    { id: 'noel', name: 'Noël collector' },
+    { id: 'nouvelan', name: 'Nouvel An 2027' },
+  ],
+};
+
 export const ITEMS = [
   // Un cadre autour de la photo de profil
   { id: 'cadre-pointilles', kind: 'cadre', name: 'Pointillés', price: 60 },
@@ -48,6 +63,34 @@ export const ITEMS = [
   { id: 'badge-fusee', kind: 'badge', name: 'Fusée', price: 200, emoji: '🚀' },
   { id: 'badge-diamant', kind: 'badge', name: 'Diamant', price: 500, emoji: '💎' },
   { id: 'badge-couronne', kind: 'badge', name: 'Couronne', price: 1000, emoji: '👑' },
+
+  // ----- Saison : Noël collector -----
+  { id: 'cadre-sucredorge', kind: 'cadre', name: 'Sucre d’orge', price: 200, season: 'noel' },
+  { id: 'cadre-houx', kind: 'cadre', name: 'Houx', price: 350, season: 'noel' },
+  { id: 'cadre-guirlande', kind: 'cadre', name: 'Guirlande', price: 700, season: 'noel' },
+  { id: 'pseudo-lutin', kind: 'pseudo', name: 'Lutin', price: 200, season: 'noel' },
+  { id: 'bulle-pull', kind: 'bulle', name: 'Pull de Noël', price: 350, season: 'noel' },
+  { id: 'bulle-neige', kind: 'bulle', name: 'Neige', price: 450, season: 'noel' },
+  { id: 'badge-sapin', kind: 'badge', name: 'Sapin', price: 90, emoji: '🎄', season: 'noel' },
+  { id: 'badge-cadeau', kind: 'badge', name: 'Cadeau', price: 90, emoji: '🎁', season: 'noel' },
+  { id: 'badge-bonhomme', kind: 'badge', name: 'Bonhomme', price: 150, emoji: '⛄', season: 'noel' },
+  { id: 'badge-perenoel', kind: 'badge', name: 'Père Noël', price: 400, emoji: '🎅', season: 'noel' },
+  // ----- Saison : Nouvel An 2027 -----
+  { id: 'cadre-minuit', kind: 'cadre', name: 'Minuit', price: 500, season: 'nouvelan' },
+  { id: 'cadre-artifice', kind: 'cadre', name: 'Feu d’artifice', price: 900, season: 'nouvelan' },
+  { id: 'pseudo-paillettes', kind: 'pseudo', name: 'Paillettes', price: 600, season: 'nouvelan' },
+  { id: 'bulle-confettis', kind: 'bulle', name: 'Confettis', price: 300, season: 'nouvelan' },
+  { id: 'bulle-artifice', kind: 'bulle', name: 'Bouquet final', price: 600, season: 'nouvelan' },
+  { id: 'badge-fete', kind: 'badge', name: 'Fête', price: 90, emoji: '🎉', season: 'nouvelan' },
+  { id: 'badge-etincelles', kind: 'badge', name: 'Étincelles', price: 150, emoji: '✨', season: 'nouvelan' },
+  { id: 'badge-artifice', kind: 'badge', name: 'Fusées', price: 250, emoji: '🎆', season: 'nouvelan' },
+  { id: 'badge-2027', kind: 'badge', name: 'An 2027', price: 1000, emoji: '2027', season: 'nouvelan' }, // pas un emoji : une petite plaque dorée
 ];
 
-export const itemById = (id) => ITEMS.find((it) => it.id === id) || null;
+export const itemById = (id) => (id === PASS.id ? PASS : ITEMS.find((it) => it.id === id) || null);
+
+// Ce que coûte un article pour quelqu'un, avec ou sans le Pass
+export const priceFor = (it, hasPass) => (hasPass ? 0 : it.price);
+// Peut-on l'avoir en ce moment ? Les objets de saison seulement avant la date de fin, sauf avec le Pass
+export const onSale = (it, hasPass, now) => !it.season || hasPass
+  || (SEASON.parts.some((p) => p.id === it.season) && now < Date.parse(SEASON.until) + 86400000);
