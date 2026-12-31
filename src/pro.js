@@ -313,7 +313,7 @@ export class Pro extends DurableObject {
       this.run(`DELETE FROM ${t} WHERE uid = ?`, uid);
     }
     for (const r of answered) this.sendUpdate(r);
-    this.run('DELETE FROM activity WHERE actor = ?', uid);
+    this.dropActivity('actor = ?', uid);
     this.dropInvites('uid = ? OR by_uid = ?', uid, uid);
     this.run('UPDATE tasks SET created_by = NULL WHERE created_by = ?', uid);
     this.run('UPDATE channels SET note_by = NULL WHERE note_by = ?', uid);
@@ -441,6 +441,12 @@ export class Pro extends DurableObject {
   }
   unseen(uid, spaceId) { return this.one('SELECT COUNT(*) AS n FROM activity WHERE uid = ? AND space_id = ? AND seen = 0', uid, spaceId).n; }
   sendActivity(uid, spaceId) { this.sendTo([uid], { t: 'activity', spaceId, n: this.unseen(uid, spaceId) }); }
+  // Ce n'est plus d'actualité (réaction retirée, tâche supprimée…) : le compteur de ceux qui ne l'avaient pas vu redescend
+  dropActivity(where, ...args) {
+    const told = this.all(`SELECT DISTINCT uid, space_id FROM activity WHERE seen = 0 AND ${where}`, ...args);
+    this.run(`DELETE FROM activity WHERE ${where}`, ...args);
+    for (const t of told) this.sendActivity(t.uid, t.space_id);
+  }
 
   // ---------- Réveils : messages programmés, rappels, statuts qui s'effacent, ménage ----------
   plan() {
@@ -1417,7 +1423,7 @@ const OPS = {
     must(emoji && !/[<>&\p{L}]/u.test(emoji) && r.kind !== 'system', 'invalid');
     if (this.one('SELECT 1 AS x FROM reactions WHERE msg_id = ? AND uid = ? AND emoji = ?', r.id, uid, emoji)) {
       this.run('DELETE FROM reactions WHERE msg_id = ? AND uid = ? AND emoji = ?', r.id, uid, emoji);
-      this.run(`DELETE FROM activity WHERE msg_id = ? AND actor = ? AND kind = 'reaction' AND text = ?`, r.id, uid, emoji);
+      this.dropActivity(`msg_id = ? AND actor = ? AND kind = 'reaction' AND text = ?`, r.id, uid, emoji);
     } else {
       must(this.one('SELECT COUNT(DISTINCT emoji) AS n FROM reactions WHERE msg_id = ?', r.id).n < 20, 'too-many');
       this.run('INSERT INTO reactions (msg_id, uid, emoji, at) VALUES (?, ?, ?, ?)', r.id, uid, emoji, Date.now());
@@ -1625,7 +1631,7 @@ const OPS = {
     must(t.created_by === uid || t.assignee === uid || RANK[this.role(t.space_id, uid)] >= 1, 'refused');
     const who = this.taskAudience(t);
     this.run('DELETE FROM tasks WHERE id = ?', t.id);
-    this.run('DELETE FROM activity WHERE task_id = ?', t.id);
+    this.dropActivity('task_id = ?', t.id);
     this.sendTo(who, { t: 'taskGone', id: t.id, spaceId: t.space_id });
   },
 

@@ -57,10 +57,13 @@ export const logoOf = (s) => (s.logo ? h('img', { class: 'logo', src: `/api/pro/
 export const avatar = (uid, cls = '', dot = false) => face(uid === S.me?.uid ? { ...person(uid), ...S.me } : person(uid), cls, dot);
 export function face(p, cls = '', dot = false) {
   const uid = p.uid;
-  const el = h('span', { class: `av ${cls}`, 'aria-hidden': 'true' });
+  const el = h('span', { class: `av ${cls}`, 'aria-hidden': 'true', 'data-uid': uid });
   if (p.avatar) el.append(h('img', { src: `/api/avatar/${uid}?v=${p.avatar}`, alt: '', loading: 'lazy' }));
   else { let n = 0; for (const ch of uid) n = (n * 31 + ch.charCodeAt(0)) >>> 0; el.style.background = TINTS[n % TINTS.length]; el.append(initials(p.name)); }
-  if (dot && !p.left) el.append(h('i', { class: `dot ${p.dndUntil > Date.now() ? 'dnd' : p.online ? 'on' : ''}` }));
+  if (dot && !p.left) el.append(h('i', { class: dotClass(p) }));
   return el;
 }
+const dotClass = (p) => `dot ${p.dndUntil > Date.now() ? 'dnd' : p.online ? 'on' : ''}`;
+// Quelqu'un arrive ou part : ses pastilles déjà à l'écran changent, sans rien redessiner d'autre
+export function paintDots(uid) { for (const i of document.querySelectorAll(`.av[data-uid="${uid}"] > .dot`)) i.className = dotClass(person(uid)); }
 export function rememberPeople(more) { for (const [uid, p] of Object.entries(more || {})) S.people[uid] ||= p; }

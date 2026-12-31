@@ -1,6 +1,6 @@
 // Papote Pro — le cœur de l'interface : connexion, navigation, barre de côté, canal, et les nouvelles du serveur.
 import { api } from '../api.js';
-import { S, A, ask, did, space, chan, person, nameOf, avatar, canPost, chanName, chanLabel, dmOthers, rememberPeople, logoOf } from './etat.js';
+import { S, A, ask, did, space, chan, person, nameOf, avatar, canPost, chanName, chanLabel, dmOthers, rememberPeople, logoOf, paintDots } from './etat.js';
 import { h, put, fill, $, icon, iconBtn, btn, toast, menu, closePop, dayName, plural } from './outils.js';
 import { msgItem, keyed, composer, openThread, paintThread } from './messages.js';
 import * as V from './vues.js';
@@ -539,7 +539,10 @@ function onEvent(ev) {
     case 'online': {
       const p = S.people[ev.uid];
       if (p) { p.online = ev.online; p.lastSeen = ev.lastSeen; }
-      if (started) { paintSide(); paintHead(); }
+      if (!started) return;
+      paintSide(); paintHead(); cur.paintSide?.();
+      if (S.at.pane?.type === 'person' && S.at.pane.uid === ev.uid) paintPane();
+      paintDots(ev.uid);
       return;
     }
     case 'space': {
@@ -663,14 +666,24 @@ function onEvent(ev) {
 
 // ---------- Présence : onglet affiché, caché, ou caché depuis 2 minutes ----------
 let awayTimer = null, away = false;
-function tellVisible() { away = false; api.call('vis', { hidden: document.visibilityState !== 'visible' }).catch(() => {}); }
-document.addEventListener('visibilitychange', () => {
-  clearTimeout(awayTimer);
-  if (!api.online) return;
+function goAway() {
+  awayTimer = null;
+  if (inHuddle()) { awayTimer = setTimeout(goAway, 120e3); return; } // en réunion, on est là : on regardera plus tard
+  away = true;
+  if (api.online) api.call('away').catch(() => {}); // sinon, tellVisible le dira au retour du réseau
+}
+// Quand l'onglet change, et à chaque connexion : le serveur croit alors qu'on est là, même si l'onglet est caché
+function tellVisible() {
   const hidden = document.visibilityState !== 'visible';
   api.call('vis', { hidden }).catch(() => {});
-  if (hidden) awayTimer = setTimeout(() => { if (!inHuddle()) { away = true; api.call('away').catch(() => {}); } }, 120e3);
-  else { if (away) { away = false; api.call('back').catch(() => {}); } cur.markRead?.(); }
+  if (hidden) { if (away) goAway(); else awayTimer ||= setTimeout(goAway, 120e3); return; }
+  clearTimeout(awayTimer); awayTimer = null;
+  if (away) { away = false; api.call('back').catch(() => {}); }
+}
+document.addEventListener('visibilitychange', () => {
+  if (!api.online) return;
+  tellVisible();
+  if (document.visibilityState === 'visible') cur.markRead?.();
 });
 // Les heures (« il y a 5 min », fin d'une pause…) se remettent à jour toutes seules
 setInterval(() => { if (started && document.visibilityState === 'visible') { paintSide(); paintHead(); cur.paint?.(); cur.paintSide?.(); } }, 60e3);
