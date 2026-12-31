@@ -29,6 +29,28 @@ export function randomId(n = 20) {
 export function cut(text, n) {
   return text.length > n ? text.slice(0, n) + '…' : text;
 }
+
+// ---------- Fuseaux horaires ----------
+export function goodTz(tz) {
+  try { new Intl.DateTimeFormat('fr-FR', { timeZone: tz }); return typeof tz === 'string' && tz.length < 60; } catch { return false; }
+}
+// L'écart entre l'heure de là-bas et l'heure universelle, à ce moment-là
+export function tzOffset(tz, at) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+    timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hour12: false,
+  }).formatToParts(at).map((x) => [x.type, Number(x.value)]));
+  return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - Math.floor(at / MIN) * MIN;
+}
+// Le Nouvel An de quelqu'un : l'année, et l'instant où il est minuit pile chez lui.
+// Pendant tout son 1er janvier, c'est celui du jour (« at » est déjà passé) ; sinon, le prochain.
+export function newYear(tz, now) {
+  const here = new Date(now + tzOffset(tz, now)); // l'heure de là-bas, lue comme de l'heure universelle
+  const today = here.getUTCMonth() === 0 && here.getUTCDate() === 1;
+  const year = here.getUTCFullYear() + (today ? 0 : 1);
+  const midnight = Date.UTC(year, 0, 1);
+  return { year, at: midnight - tzOffset(tz, midnight) };
+}
+
 function concat(...parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let i = 0;

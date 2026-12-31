@@ -1377,3 +1377,39 @@ input[readonly] { opacity: .75; }
 @media (prefers-reduced-motion: reduce) {
   .gain, .avatar[data-cadre]::before, .pseudo { animation-duration: 0s !important; animation-iteration-count: 1 !important; }
 }
+
+/* ---------- Team Papote : le compte officiel et ses messages de fête (equipe.js, fete.js) ---------- */
+.official { flex: none; display: inline-flex; }
+.official svg { width: 1em; height: 1em; fill: var(--accent); stroke: none; }
+.official path { fill: none; stroke: var(--on-accent); stroke-width: 2.6; }
+/* Le message : un bout de ciel de minuit, le même le jour et la nuit.
+   Les étoiles restent dans la bande du haut : derrière le texte, on dirait des points. */
+.bubble.party-msg {
+  width: min(340px, 85%); padding: 46px 18px 10px; border-color: #ffffff1f; color: #ece9f8;
+  background:
+    radial-gradient(circle, #ffe39a 1.3px, transparent 2px) 10px 4px / 97px 22px repeat-x,
+    radial-gradient(circle, #ffffffa6 .8px, transparent 1.4px) 38px 14px / 61px 26px repeat-x,
+    radial-gradient(circle, #ffd98a80 .8px, transparent 1.4px) 5px 24px / 43px 20px repeat-x,
+    linear-gradient(#0d0a20, #251a52);
+}
+.party-card strong { display: block; font-size: 1.4em; line-height: 1.2; color: #ffd98a; }
+.party-card p { margin: 8px 0 14px; }
+.party-card .party-gift { padding: 10px 12px; border-radius: 12px; background: #ffd98a1f; color: #ffe6b3; font-weight: 600; }
+.party-btn { display: block; width: 100%; min-height: 44px; margin-bottom: 8px; padding: 0 14px; border: 1px solid #ffd98a80; border-radius: 12px; background: #14102ccc; color: #ffe6b3; font-size: 14px; font-weight: 600; }
+.party-btn:hover { background: #2b2157; }
+.party-btn:focus-visible { outline: 2px solid #ffd98a; outline-offset: 2px; }
+/* L'animation, par-dessus toute la page (mais pas par-dessus un appel) */
+.party {
+  position: fixed; inset: 0; z-index: 60; overflow: hidden; cursor: pointer;
+  background: radial-gradient(130% 80% at 50% 115%, #35246f, #140f30 55%, #07060f);
+  opacity: 0; transition: opacity .35s ease-out;
+}
+.party.on { opacity: 1; }
+.party.ending { opacity: 0; transition: opacity .9s ease-in .2s; }
+.party canvas { position: absolute; left: 0; top: 0; }
+.party-words {
+  position: absolute; left: 0; right: 0; margin: 0; padding: 0 20px; text-align: center; overflow-wrap: anywhere;
+  color: #fff1cf; font-size: clamp(22px, 5vw, 38px); font-weight: 700; line-height: 1.2;
+  opacity: 0; transform: translateY(10px); transition: opacity .7s ease-out 1s, transform .7s ease-out 1s;
+}
+.party.lit .party-words { opacity: 1; transform: none; }

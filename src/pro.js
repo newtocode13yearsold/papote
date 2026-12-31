@@ -12,6 +12,7 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   MIN, HOUR, DAY, ID_RE, MAX_UPLOAD, IMAGE_TYPES,
   randomId, cut, Refuse, must, pushSubOk, newVapid, readVapid, sendPush,
+  goodTz, tzOffset,
 } from './outils.js';
 
 const PAGE = 50;                 // messages chargés à la fois
@@ -42,22 +43,12 @@ function plain(s) {
   return String(s || '').normalize('NFD').replace(/\p{M}/gu, '').toLowerCase();
 }
 function line(v, n) { return typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().slice(0, n) : ''; }
-function goodTz(tz) {
-  try { new Intl.DateTimeFormat('fr-FR', { timeZone: tz }); return typeof tz === 'string' && tz.length < 60; } catch { return false; }
-}
 // Quel jour (1 = lundi … 7 = dimanche) et quelle minute de la journée est-il chez cette personne ?
 function localTime(tz, at = Date.now()) {
   const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
     timeZone: tz || 'Europe/Paris', weekday: 'short', hour: '2-digit', minute: '2-digit', hour12: false,
   }).formatToParts(at).map((x) => [x.type, x.value]));
   return { day: ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(p.weekday) + 1, min: (Number(p.hour) % 24) * 60 + Number(p.minute) };
-}
-// L'écart entre l'heure de là-bas et l'heure universelle, à ce moment-là
-function tzOffset(tz, at) {
-  const p = Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
-    timeZone: tz, year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', hour12: false,
-  }).formatToParts(at).map((x) => [x.type, Number(x.value)]));
-  return Date.UTC(p.year, p.month - 1, p.day, p.hour % 24, p.minute) - Math.floor(at / MIN) * MIN;
 }
 // La prochaine fois, à la même heure là-bas (même si on passe à l'heure d'été entre-temps)
 function nextTime(at, repeat, tz) {

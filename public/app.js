@@ -4,6 +4,8 @@
 import { api, newId } from './api.js';
 import { findDanger } from './safety.js';
 import { POINTS, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
+import { TEAM, partyYear } from './equipe.js';
+import { playParty } from './fete.js';
 
 const $ = (id) => document.getElementById(id);
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -61,6 +63,7 @@ function colorFor(name) {
 }
 // La photo de profil si la personne en a mis une, sinon la première lettre du pseudo
 function avatarUrl(uid) {
+  if (uid === TEAM.uid) return 'icons/icon-192.png';
   const v = me && uid === me.uid ? me.avatar : avatars.get(uid);
   return uid && v ? `/api/avatar/${uid}?v=${encodeURIComponent(v)}` : null;
 }
@@ -76,9 +79,18 @@ function paintAvatar(el, name, uid = null, worn = wornOf(uid)) {
 }
 
 // Ce que quelqu'un porte (acheté dans la boutique)
-function wornOf(uid) { return (me && uid === me.uid ? shop.worn : peopleWorn.get(uid)) || {}; }
+function wornOf(uid) { return uid === TEAM.uid ? { team: true } : (me && uid === me.uid ? shop.worn : peopleWorn.get(uid)) || {}; }
 // Le pseudo, avec sa couleur et son badge s'il en a
 function paintName(el, name, worn) {
+  if (worn.team) { // le compte officiel : une coche que personne d'autre ne peut avoir
+    const who = mk('span', 'who');
+    const check = mk('span', 'official');
+    check.title = 'Compte officiel de Papote';
+    check.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="11"/><path d="M7 12.5l3.4 3.4L17 9"/></svg>';
+    who.append(mk('span', 'pseudo', name), check);
+    el.replaceChildren(who);
+    return;
+  }
   const badge = itemById(worn.badge);
   if (!worn.pseudo && !badge) { el.textContent = name; return; }
   const who = mk('span', 'who');
@@ -468,6 +480,10 @@ function byLast(a, b) { return (b.lastAt || 0) - (a.lastAt || 0); } // plus réc
 function onReady(s) {
   const first = !me || me.uid !== s.me.uid;
   serverOffset = s.now - Date.now();
+  // Mon fuseau horaire, pour que Team Papote m'écrive à minuit chez moi. Si l'horloge de l'appareil est fausse,
+  // son fuseau l'est sûrement aussi : on ne dit rien, le serveur le devine avec la connexion internet.
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  if (tz && Math.abs(serverOffset) < 5 * 60000) api.call('tz', { tz }).catch(() => {});
   me = { uid: s.me.uid, username: s.me.username, avatar: s.me.avatar || null, status: s.me.status || '' };
   people = s.people;
   peopleStatus = new Map(people.filter((p) => p.status).map((p) => [p.uid, p.status]));
@@ -637,6 +653,7 @@ function onMsg(chatId, m, update = false) {
     renderMessages(next);
   } else if (!update) {
     renderMessages([...currentMsgs, m]);
+    if (partyYear(m)) startParty(m);
   } else {
     return;
   }
@@ -679,6 +696,7 @@ function cleanup() {
 // ---------- Liste des amis et demandes ----------
 // Une conversation est soit entre 2 amis, soit un groupe (group = true)
 function isGroup(chat) { return !!chat?.group; }
+function isTeam(chat) { return !!chat && !isGroup(chat) && chat.requestedBy === TEAM.uid; } // le compte officiel
 function otherUid(chat) { return chat.members.find((u) => u !== me.uid); }
 function otherName(chat) { const u = otherUid(chat); return nicks[u] || chat.names?.[u] || '?'; }
 function chatTitle(chat) { return isGroup(chat) ? (chat.title || 'Groupe') : otherName(chat); }
@@ -834,7 +852,7 @@ function renderLists() {
     friendsList.append(li);
   });
   if (archivedChats.length && !showArchived) friendsList.append(archiveRow(archivedChats));
-  $('noFriends').hidden = allFriends.length > 0;
+  $('noFriends').hidden = allFriends.some((c) => !isTeam(c));
   const onlineNow = friends.filter((c) => !isGroup(c) && isOnline(otherUid(c))).length;
   $('onlineCount').textContent = onlineNow ? `· ${onlineNow} en ligne` : '';
 
@@ -1126,9 +1144,11 @@ async function loadMessages(chatId) {
     const sending = currentMsgs.filter((m) => m.pending && !msgs.some((x) => x.id === m.id));
     hasMore = more;
     oldestId = oldest || msgs[0]?.id || null;
+    const party = msgs.findLast((m) => partyYear(m) && m.at > lastRead(chatId)); // un message de fête pas encore ouvert
     renderMessages([...msgs, ...sending]);
     markRead(chatId);
     markSeen(chatId);
+    if (party) startParty(party);
   } catch (err) {
     console.error(err);
     if (openChatId === chatId && err.code !== 'logged-out') toast('Impossible de charger les messages.');
@@ -1180,10 +1200,19 @@ function closeChat() {
 
 function renderChatState(c) {
   const blocked = chatBlocked(c);
+  const team = isTeam(c);
   const note = $('pendingNote');
-  note.hidden = !blocked;
+  note.hidden = !blocked && !team;
   note.replaceChildren();
-  if (blocked === 'me') {
+  if (team) {
+    const ask = mk('a', '', 'Écris-nous sur la page Contact');
+    ask.href = '/contact';
+    ask.target = '_blank';
+    ask.rel = 'noopener';
+    const text = mk('span', '', 'On ne peut pas répondre à Team Papote. Une question ? ');
+    text.append(ask, '.');
+    note.append(text);
+  } else if (blocked === 'me') {
     note.append(`Tu as bloqué ${otherName(c)}. `);
     const un = mk('button', 'btn ghost tiny', 'Débloquer');
     un.type = 'button';
@@ -1192,12 +1221,12 @@ function renderChatState(c) {
   } else if (blocked) {
     note.textContent = `Tu ne peux plus écrire à ${otherName(c)}.`;
   }
-  $('sendForm').hidden = !c.accepted || !!blocked;
+  $('sendForm').hidden = !c.accepted || !!blocked || team;
   if ($('sendForm').hidden) { closeAttachMenu(); closeMentions(); closeEmojiPanel(); }
   // Le nom du groupe peut changer pendant qu'on discute
   paintChatHead(c);
   $('removeBtn').hidden = true; // (dans le menu ⋮ maintenant)
-  const canCall = c.accepted && !blocked && !!window.RTCPeerConnection;
+  const canCall = c.accepted && !blocked && !team && !!window.RTCPeerConnection;
   $('callBtn').hidden = !canCall;
   $('videoBtn').hidden = !canCall;
   $('chatMenuBtn').hidden = !c.accepted;
@@ -1502,6 +1531,9 @@ function renderMessages(msgs, { older = false } = {}) {
     } else if (media) {
       b.append(mediaFor(m));
       if (m.text && !m.once) { const c = document.createElement('div'); c.className = 'caption'; c.append(richText(m.text)); b.append(c); }
+    } else if (partyYear(m)) {
+      b.classList.add('party-msg');
+      b.append(partyCard(m));
     } else {
       b.append(richText(m.text));
     }
@@ -1540,7 +1572,7 @@ function renderMessages(msgs, { older = false } = {}) {
     mb.title = mine ? 'Modifier, supprimer…' : 'Plus';
     mb.setAttribute('aria-label', mine ? 'Modifier ou supprimer ce message' : 'Plus d’actions');
     mb.innerHTML = ICONS.dots;
-    actions.append(rb, rp, mb);
+    if (isTeam(openC)) actions.append(rb, mb); else actions.append(rb, rp, mb);
     b.append(actions);
 
     const pill = reactionsPill(m);
@@ -1551,6 +1583,35 @@ function renderMessages(msgs, { older = false } = {}) {
   paintSeen();
   if (typingIn(openChatId).length) paintTyping(openChatId);
   if (!older && (nearBottom || msgs.at(-1)?.from === me.uid)) { box.scrollTop = box.scrollHeight; stickToBottom = true; }
+}
+
+// ---------- Les messages de fête de Team Papote ----------
+function calmMode() { return document.documentElement.dataset.motion === 'off' || matchMedia('(prefers-reduced-motion: reduce)').matches; }
+// Le message lui-même : la première ligne en grand, et un bouton pour revoir l'animation
+function partyCard(m) {
+  const box = mk('div', 'party-card');
+  const [first, ...rest] = m.text.split('\n');
+  box.append(mk('strong', '', first));
+  for (const part of rest.join('\n').trim().split('\n\n')) box.append(mk('p', part.startsWith('🎁') ? 'party-gift' : '', part));
+  const button = (text, act) => {
+    const b = mk('button', 'party-btn', text);
+    b.type = 'button';
+    b.onclick = act;
+    box.append(b);
+  };
+  if (m.text.includes('🎁')) button('Ouvrir la boutique', openShop);
+  if (!calmMode()) button('Revoir le feu d’artifice', () => startParty(m));
+  return box;
+}
+// L'animation part du message. Pas pendant un appel, ni si les animations sont coupées.
+function startParty(m) {
+  if (calmMode() || call) return;
+  if (document.visibilityState !== 'visible') { // la conversation est restée ouverte derrière : on attend le retour
+    document.addEventListener('visibilitychange', () => { if (currentMsgs.some((x) => x.id === m.id)) startParty(m); }, { once: true });
+    return;
+  }
+  const r = document.querySelector(`.bubble[data-id="${m.id}"]`)?.getBoundingClientRect();
+  playParty({ year: partyYear(m), name: me.username, from: r ? { x: r.left + r.width / 2, y: r.top + 20 } : { x: innerWidth / 2, y: innerHeight } });
 }
 
 // ---------- Alerte privée sous un message dangereux (visible par moi seul) ----------
@@ -1885,7 +1946,7 @@ function openReactPicker(bubble) {
     b.onclick = () => { const id = pickerMsgId; closeReactPicker(); fn(id); };
     actions.append(b);
   };
-  if (!chatBlocked(c)) action(ICONS.reply, 'Répondre', startReply);
+  if (!chatBlocked(c) && !isTeam(c)) action(ICONS.reply, 'Répondre', startReply);
   if (m.text && !m.once) action(ICONS.copy, 'Copier', copyMessage);
   if (!m.once && !m.game) action(ICONS.forward, 'Transférer', openForward);
   if (m.image || (m.gif && false)) action(ICONS.sticker, 'Faire un sticker', stickerFromMessage);
@@ -1893,7 +1954,7 @@ function openReactPicker(bubble) {
   if (!m.once && !m.expires && !chatBlocked(c)) action(ICONS.pin, c.pinned?.id === m.id ? 'Détacher' : 'Épingler', togglePinMsg);
   if (m.from === me.uid && !m.voice && !m.poll && !m.sticker && !m.once) action(ICONS.edit, 'Modifier', startEdit);
   action(ICONS.eyeOff, 'Supprimer pour moi', hideMessage, 'danger');
-  if (m.from !== me.uid) action(ICONS.flag, 'Signaler', reportMessage, 'danger');
+  if (m.from !== me.uid && !isTeam(c)) action(ICONS.flag, 'Signaler', reportMessage, 'danger');
   if (m.from === me.uid) action(ICONS.trash, 'Supprimer pour tout le monde', deleteMessage, 'danger');
   reactPicker.replaceChildren(row, more, actions);
   reactPicker.hidden = false;
@@ -2137,7 +2198,7 @@ messagesBox.addEventListener('pointermove', (e) => {
     if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { swipe = null; return; } // on fait défiler
     if (dx < 12 || dx < Math.abs(dy) * 1.5) return;
     const c = chats.find((x) => x.id === openChatId);
-    if (!c?.accepted) { swipe = null; return; }
+    if (!c?.accepted || isTeam(c)) { swipe = null; return; }
     swipe.active = true;
     swipe.bubble.classList.add('swiping');
     closeReactPicker();
@@ -2910,7 +2971,7 @@ const GROUP_MAX = 20;
 const ICON_COIN = '<svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg>';
 const ICON_USERS = '<svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>';
 
-function friendChats() { return chats.filter((c) => c.accepted && !isGroup(c)); }
+function friendChats() { return chats.filter((c) => c.accepted && !isGroup(c) && !isTeam(c)); }
 
 function mk(tag, cls, text) {
   const e = document.createElement(tag);
@@ -3182,6 +3243,12 @@ function paintChatStatus() {
     const online = c.members.filter((u) => u !== me.uid && isOnline(u)).length;
     el.textContent = (others.length ? others.join(', ') + ' et toi' : 'Juste toi')
       + (online ? ` · ${online} en ligne` : '');
+    el.classList.remove('online');
+    $('chatAvatar').classList.remove('online');
+    return;
+  }
+  if (isTeam(c)) {
+    el.textContent = 'Compte officiel';
     el.classList.remove('online');
     $('chatAvatar').classList.remove('online');
     return;
@@ -3935,7 +4002,7 @@ function openForward(msgId) {
   const m = currentMsgs.find((x) => x.id === msgId);
   if (!m) return;
   const list = mk('div', 'pick-list');
-  const targets = chats.filter((c) => c.accepted && !chatBlocked(c)).sort(byLast);
+  const targets = chats.filter((c) => c.accepted && !chatBlocked(c) && !isTeam(c)).sort(byLast);
   for (const c of targets) {
     const row = mk('button', 'pick-row');
     row.type = 'button';
@@ -4053,9 +4120,9 @@ function openChatMenu() {
   body.push(btn(ICONS.archive, isArchived(c.id) ? 'Désarchiver' : 'Archiver la conversation', () => setArchived(c.id, !isArchived(c.id))));
   body.push(btn(ICONS.unread, 'Marquer comme non lu', () => { setManualUnread(c.id, true); closeChat(); }));
   body.push(btn(ICONS.star, 'Messages enregistrés', () => openStarred(c.id)));
-  body.push(btn(ICONS.clock, 'Programmer un message', () => openScheduleDialog()));
+  const team = isTeam(c);
+  if (!team) body.push(btn(ICONS.clock, 'Programmer un message', () => openScheduleDialog()));
 
-  body.push(mk('h3', '', 'Messages éphémères'));
   const ttl = mk('div', 'segmented');
   for (const [v, label] of TTLS) {
     const b = mk('button', '', label);
@@ -4068,7 +4135,7 @@ function openChatMenu() {
     };
     ttl.append(b);
   }
-  body.push(ttl, mk('p', 'settings-note', 'Les nouveaux messages disparaissent pour tout le monde après ce temps.'));
+  if (!team) body.push(mk('h3', '', 'Messages éphémères'), ttl, mk('p', 'settings-note', 'Les nouveaux messages disparaissent pour tout le monde après ce temps.'));
 
   body.push(mk('h3', '', 'Fond d’écran de cette conversation'));
   const wallRow = mk('div', 'inline-row');
@@ -4088,8 +4155,10 @@ function openChatMenu() {
   }
   body.push(wallRow, mk('p', 'settings-note', 'Toi seul le vois.'));
 
-  body.push(mk('h3', '', isGroup(c) ? 'Groupe' : otherName(c)));
-  if (isGroup(c)) {
+  if (!team) body.push(mk('h3', '', isGroup(c) ? 'Groupe' : otherName(c)));
+  if (team) {
+    // Tout le monde garde Team Papote : on peut l'archiver ou couper ses notifications, pas le retirer
+  } else if (isGroup(c)) {
     body.push(btn(ICON_USERS, 'Infos du groupe', () => openGroupInfo(c.id)));
   } else {
     const other = otherUid(c);
@@ -5798,6 +5867,14 @@ function openProfile(uid) {
   const title = mk('strong');
   paintName(title, nicks[uid] || name, wornOf(uid));
   who.append(title);
+  if (uid === TEAM.uid) {
+    who.append(mk('small', '', 'Compte officiel'));
+    box.append(av, who);
+    const ok = mk('button', 'btn ghost small', 'Fermer'); ok.type = 'button';
+    ok.onclick = () => groupDialog.close();
+    openGroupDialog('Profil', [box, mk('p', 'settings-note', 'Tout le monde a Team Papote dans ses conversations. Ce compte t’écrit pour les grandes occasions, comme la bonne année. Il ne te demandera jamais ton mot de passe.')], [ok]);
+    return;
+  }
   if (nicks[uid]) who.append(mk('small', '', `@${name}`));
   const st = peopleStatus.get(uid);
   if (st) who.append(mk('span', 'mood', st));

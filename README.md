@@ -74,6 +74,14 @@ Et aussi :
   ceux qui les ont les gardent) et *Mes objets* (tout ce qu'on a acheté, pour le porter ou l'enlever).
   Le **Pass Boutique** coûte 10 000 points : après, tout est gratuit, même les objets de saison dont la vente est finie.
   Les règles, les articles, les prix et la date de fin de saison sont dans `public/boutique.js` ; leurs dessins, à la fin de `public/style.css`.
+- **Team Papote 🎆** : le compte officiel, que tout le monde a dans ses conversations (seul à seul, jamais dans les groupes).
+  Il souhaite la bienvenue aux nouveaux comptes, et la bonne année à chacun le 1er janvier, **à minuit pile chez lui**
+  (son appareil dit son fuseau horaire ; si son horloge est fausse, on se fie à sa connexion internet ; et si on ne sait rien,
+  on prend l'heure de Paris). Ça repart tout seul chaque année.
+  Ce message offre **50 points** à chacun et explique comment marchent les points (le nombre est dans `public/boutique.js`).
+  À la première ouverture du message, un feu d'artifice écrit l'année ; un bouton permet de le revoir.
+  Personne ne peut lui répondre, le bloquer ou se connecter avec ce compte, et il ne compte pas dans les chiffres de l'admin.
+  Les textes sont dans `public/equipe.js`, l'animation dans `public/fete.js`.
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
   ↑ pour modifier ton dernier message.
 
@@ -121,6 +129,7 @@ Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
     Si le réseau coupe, l'appli se reconnecte toute seule et les messages en attente partent dès que ça revient.
   - `safety.js` : repère les messages dangereux, sur l'appareil seulement.
   - `boutique.js` : les points et les articles de la boutique (le serveur y lit aussi les prix).
+  - `equipe.js` et `fete.js` : Team Papote, ses messages (le serveur les lit aussi) et son animation.
   - `sw.js` + `manifest.webmanifest` + `icons/` : notifications et **installer Papote comme une application**.
 - **src/index.js** : le serveur.
   - Le Worker vérifie le cookie, puis passe la main aux Durable Objects.

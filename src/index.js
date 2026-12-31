@@ -10,9 +10,11 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   MIN, HOUR, DAY, ID_RE, MAX_UPLOAD, IMAGE_TYPES,
   enc, b64url, unb64url, randomId, cut, Refuse, must, pushSubOk, newVapid, readVapid, sendPush,
+  goodTz, newYear,
 } from './outils.js';
 import { proRoute } from './pro.js';
 import { POINTS, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
+import { TEAM, wishText, welcomeText, partyTag } from '../public/equipe.js';
 export { Pro } from './pro.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -39,6 +41,10 @@ const KEEP_NOTICE = 180 * DAY;      // décisions de modération (6 mois pour co
 const KEEP_CONTACT = 180 * DAY;     // message reçu par la page Contact, après la réponse
 const KEEP_CONTACT_OPEN = 365 * DAY; // ... s'il n'a jamais eu de réponse
 const COOKIE = 'papote_session';
+// Cloudflare (offre gratuite) laisse partir 50 notifications à la fois : les vœux partent par paquets, un par seconde
+const PUSH_BATCH = 40;
+// L'heure de ceux dont on ne connaît pas (encore) le fuseau horaire
+const HOME_TZ = 'Europe/Paris';
 
 const THEMES = ['auto', 'light', 'dark'];
 const WALLS = ['none', 'dots', 'grid', 'gradient', 'stars', 'hearts', 'waves', 'sunset', 'ocean', 'forest', 'candy', 'night'];
@@ -282,6 +288,17 @@ export class Papote extends DurableObject {
     this.addColumn('users', 'ban_reason', 'TEXT');
     // Comptes bannis par l'admin (ne peuvent plus se connecter)
     this.addColumn('users', 'banned_at', 'INTEGER');
+    // Team Papote (equipe.js) : le compte officiel. Son « email » n'en est pas un et son mot de passe
+    // ne correspond à rien : personne ne peut s'y connecter.
+    // tz : le fuseau horaire de chacun ; wished : la dernière année où on lui a souhaité la bonne année ;
+    // party : l'étiquette d'un message de fête (l'animation à l'ouverture).
+    this.addColumn('users', 'tz', 'TEXT');
+    this.addColumn('users', 'wished', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('messages', 'party', 'TEXT');
+    s.exec(
+      `INSERT OR IGNORE INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at)
+       VALUES (?, 'team-papote', ?, ?, 'aucun', 'aucun', ?)`, TEAM.uid, TEAM.name, TEAM.name.toLowerCase(), Date.now(),
+    );
     // Preuves : photos/fichiers des messages signalés, gardés 1 an même si le message est effacé
     s.exec(`CREATE TABLE IF NOT EXISTS evidence (blob_id TEXT PRIMARY KEY, chat_id TEXT NOT NULL, msg_id TEXT NOT NULL, at INTEGER NOT NULL)`);
     this.addColumn('evidence', 'report_id', 'TEXT'); // photo à côté d'un message signalé : le message signalé
@@ -386,8 +403,8 @@ export class Papote extends DurableObject {
        JOIN chats c ON c.id = a.chat_id AND c.is_group = 0 AND c.accepted = 1
        JOIN members b ON b.chat_id = c.id AND b.uid != a.uid
        JOIN users u ON u.uid = b.uid AND u.banned_at IS NULL
-       WHERE a.uid = ? AND NOT EXISTS (SELECT 1 FROM blocks x WHERE (x.uid = a.uid AND x.other = b.uid) OR (x.uid = b.uid AND x.other = a.uid))
-       ORDER BY u.username_lower`, uid,
+       WHERE a.uid = ? AND b.uid != ? AND NOT EXISTS (SELECT 1 FROM blocks x WHERE (x.uid = a.uid AND x.other = b.uid) OR (x.uid = b.uid AND x.other = a.uid))
+       ORDER BY u.username_lower`, uid, TEAM.uid,
     );
   }
   // L'invitation arrive chez l'ami comme un message normal, dans notre conversation
@@ -513,7 +530,7 @@ export class Papote extends DurableObject {
     return {
       compte: {
         pseudo: u.username, email: u.email, humeur: u.status || '', inscription: D(u.created_at), derniere_visite: D(u.last_seen),
-        regles_acceptees: D(u.rules_at), notifications_coupees: !!u.notif_off, photo_de_profil: u.avatar ? `/api/avatar/${uid}?v=${u.avatar}` : null,
+        regles_acceptees: D(u.rules_at), fuseau_horaire: u.tz, notifications_coupees: !!u.notif_off, photo_de_profil: u.avatar ? `/api/avatar/${uid}?v=${u.avatar}` : null,
         mot_de_passe: 'Papote ne connaît pas ton mot de passe : il garde seulement une empreinte, qui ne permet pas de le retrouver.',
       },
       reglages: {
@@ -974,7 +991,8 @@ export class Papote extends DurableObject {
     const a = this.one('SELECT MIN(expires_at) AS t FROM messages WHERE expires_at IS NOT NULL')?.t;
     const b = this.one('SELECT MIN(at) AS t FROM scheduled')?.t;
     const o = this.one('SELECT MIN(at) AS t FROM once_purge')?.t;
-    const next = [a, b, o != null ? o + KEEP_ONCE : null]
+    const w = this.wishes(Date.now()).map((x) => x.at);
+    const next = [a, b, o != null ? o + KEEP_ONCE : null, ...w]
       .filter(Boolean).reduce((x, y) => Math.min(x, y), Date.now() + DAY); // au moins un réveil par jour, pour le ménage
     this.ctx.storage.getAlarm().then((cur) => {
       if (!cur || cur > next) return this.ctx.storage.setAlarm(Math.max(next, Date.now() + 1000));
@@ -990,7 +1008,9 @@ export class Papote extends DurableObject {
       this.sendTo(this.memberUids(r.chat_id), { t: 'msgGone', chatId: r.chat_id, id: r.id });
     }
     for (const id of chats) { this.refreshLast(id); this.pushChat(id); }
-    this.sendScheduled(now);
+    // Les messages programmés d'abord ; s'il y en avait, les vœux partent au réveil suivant, 1 seconde après
+    // (sinon toutes ces notifications d'un coup dépasseraient la limite de Cloudflare)
+    if (!this.sendScheduled(now)) this.sendWishes(now);
     this.purgeOld(now);
     this.scheduleExpiry();
   }
@@ -1010,10 +1030,70 @@ export class Papote extends DurableObject {
       }
     }
     for (const uid of owners) this.sendTo([uid], { t: 'scheduled', list: this.scheduledOf(uid) });
+    return due.length;
   }
   scheduledOf(uid) {
     return this.all('SELECT id, chat_id AS chatId, text, at FROM scheduled WHERE uid = ? ORDER BY at', uid);
   }
+
+  // ---------- Team Papote : le compte officiel (equipe.js) ----------
+  isTeamChat(c) { return c?.requested_by === TEAM.uid; }
+  // Le fuseau horaire de quelqu'un, pour lui écrire à minuit chez lui.
+  // sure : son appareil l'a dit. Sinon on le devine avec sa connexion internet, seulement si on ne sait rien.
+  setTz(uid, tz, sure = false) {
+    if (!goodTz(tz)) return;
+    const had = this.one('SELECT tz FROM users WHERE uid = ?', uid)?.tz;
+    if (had === tz || (had && !sure)) return;
+    this.sql.exec('UPDATE users SET tz = ? WHERE uid = ?', tz, uid);
+    this.scheduleExpiry();
+  }
+  // Les fuseaux où quelqu'un attend encore ses vœux : [{ tz, year, at }]
+  wishes(now) {
+    return this.all(
+      'SELECT COALESCE(tz, ?) AS tz, MIN(wished) AS wished FROM users WHERE uid != ? AND banned_at IS NULL GROUP BY 1', HOME_TZ, TEAM.uid,
+    ).map((r) => ({ ...r, ...newYear(r.tz, now) })).filter((r) => r.wished < r.year);
+  }
+  // C'est minuit quelque part : bonne année à chacun, avec quelques points offerts, une seule fois
+  sendWishes(now) {
+    let pushes = 0;
+    for (const w of this.wishes(now)) {
+      if (w.at > now) continue;
+      const waiting = this.all(
+        `SELECT uid, (SELECT COUNT(*) FROM push_subs p WHERE p.uid = users.uid) AS devices FROM users
+         WHERE uid != ? AND banned_at IS NULL AND wished < ? AND COALESCE(tz, ?) = ?`, TEAM.uid, w.year, HOME_TZ, w.tz,
+      );
+      for (const { uid, devices } of waiting) {
+        if (pushes && pushes + devices > PUSH_BATCH) return; // la suite dans 1 seconde (scheduleExpiry)
+        pushes += devices;
+        // D'abord, et d'un seul coup : jamais deux fois les vœux, ni les points
+        this.sql.exec('UPDATE users SET wished = ?, points = points + ? WHERE uid = ?', w.year, POINTS.newYear, uid);
+        try {
+          this.sendTo([uid], { t: 'points', points: this.pointsOf(uid), gain: POINTS.newYear, chatId: '' }); // '' : pas gagnés dans une conversation
+          this.teamSay(uid, wishText(w.year), partyTag(w.year));
+        } catch (err) { console.error('voeux', err); }
+      }
+    }
+  }
+  // Un message de Team Papote à une personne
+  teamSay(uid, text, party = null) {
+    const id = [uid, TEAM.uid].sort().join('_');
+    if (!this.chatRow(id)) {
+      const t = Date.now() - 1;
+      this.sql.exec('INSERT INTO chats (id, is_group, requested_by, accepted, created_at, last_at) VALUES (?, 0, ?, 1, ?, ?)', id, TEAM.uid, t, t);
+      this.sql.exec('INSERT INTO members (chat_id, uid) VALUES (?, ?), (?, ?)', id, uid, id, TEAM.uid);
+      this.introduce(id);
+      this.pushChat(id); // vide d'abord : l'appli ne sonne que pour une conversation qu'elle connaît déjà
+    }
+    const mid = randomId(20);
+    const now = Date.now();
+    const last = text.split('\n')[0];
+    this.sql.exec('INSERT INTO messages (id, chat_id, from_uid, text, at, party) VALUES (?, ?, ?, ?, ?, ?)', mid, id, TEAM.uid, text, now, party);
+    this.sql.exec('UPDATE chats SET last_at = ?, last_text = ?, last_from = ? WHERE id = ?', now, last, TEAM.uid, id);
+    this.sendTo([uid], { t: 'msg', chatId: id, msg: this.msgById(mid) });
+    this.pushChat(id);
+    this.notifyMessage(TEAM.uid, this.chatRow(id), [TEAM.uid, uid], text, last, false);
+  }
+
   // Efface vraiment un message (et sa photo)
   wipeMessage(r) {
     this.sql.exec('DELETE FROM reactions WHERE msg_id = ?', r.id);
@@ -1085,12 +1165,14 @@ export class Papote extends DurableObject {
     // À partir d'ici, plus d'attente : personne ne peut prendre le pseudo entre-temps
     if (this.one('SELECT 1 AS x FROM users WHERE email = ?', email)) return { error: 'email-taken' };
     if (this.one('SELECT 1 AS x FROM users WHERE username_lower = ?', username.toLowerCase())) return { error: 'username-taken' };
+    if (/^team[._]*papote/i.test(username)) return { error: 'username-taken' }; // personne ne se fait passer pour Team Papote
     const uid = randomId(20);
     this.sql.exec(
       'INSERT INTO users (uid, email, username, username_lower, pw_salt, pw_hash, created_at, rules_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
       uid, email, username, username.toLowerCase(), salt, hash, Date.now(), Date.now(),
     );
     this.sendTo(this.adminUids(), { t: 'person', person: { uid, username, avatar: null } });
+    this.teamSay(uid, welcomeText(username));
     return { uid, username, ...(await this.newSession(uid)) };
   }
 
@@ -1157,6 +1239,7 @@ export class Papote extends DurableObject {
       uid, email, username, username.toLowerCase(), salt, hash, Date.now(),
     );
     this.sendTo(this.adminUids(), { t: 'person', person: { uid, username, avatar: null } });
+    this.teamSay(uid, welcomeText(username));
     return { uid, username, ...(await this.newSession(uid)) };
   }
 
@@ -1322,7 +1405,7 @@ export class Papote extends DurableObject {
   // Avant d'envoyer une photo ou un fichier : on vérifie et on lui donne un id
   registerBlob(uid, chatId, meta) {
     const chat = this.chatRow(chatId);
-    if (!chat || !chat.accepted || !this.isMember(chatId, uid)) return { error: 'refused' };
+    if (!chat || !chat.accepted || !this.isMember(chatId, uid) || this.isTeamChat(chat)) return { error: 'refused' };
     if (!this.hit(`upload:${uid}`, 300, DAY)) return { error: 'too-many' };
     const kind = ['image', 'voice'].includes(meta.kind) ? meta.kind : 'file';
     let type = String(meta.type || '').toLowerCase();
@@ -1365,6 +1448,7 @@ export class Papote extends DurableObject {
       return new Response(null, { status: 101, webSocket: client });
     }
     this.rememberOrigin(new URL(request.url).origin);
+    this.setTz(uid, request.headers.get('X-Papote-Tz'));
     const wasOnline = this.isOnline(uid, server);
     server.serializeAttachment({ uid, sid, away: false, hidden: false });
     server.send(JSON.stringify({ t: 'ready', ...this.stateFor(uid) }));
@@ -1516,6 +1600,7 @@ export class Papote extends DurableObject {
     )?.n || 0) >= LIMIT_REPORTERS;
   }
   areFriends(a, b) {
+    if (a === TEAM.uid || b === TEAM.uid) return false;
     const id = [a, b].sort().join('_');
     return !!this.one('SELECT 1 AS x FROM chats WHERE id = ? AND accepted = 1', id);
   }
@@ -1727,6 +1812,7 @@ export class Papote extends DurableObject {
       if (r.gif) { try { m.gif = JSON.parse(r.gif); } catch {} }
       if (r.sticker) { try { const st = JSON.parse(r.sticker); m.sticker = { url: `/api/sticker/${st.id}`, w: st.w, h: st.h, id: st.id }; } catch {} }
       if (r.poll) { try { m.poll = { ...JSON.parse(r.poll), votes: votes.get(r.id) || {} }; } catch {} }
+      if (r.party) m.party = r.party;
       if (r.game) { try { m.game = { type: JSON.parse(r.game).type }; } catch { m.game = {}; } }
       if (r.once) {
         m.once = { url: `/api/blob/${r.chat_id}/${r.blob_id}`, views: views.get(r.id) || [] };
@@ -1787,11 +1873,13 @@ const OPS = {
     const token = randomId(32);
     const hash = await sha256(token);
     const u = this.one('SELECT uid, username FROM users WHERE username_lower = ?', username.toLowerCase());
-    must(u, 'not-found');
+    must(u && u.uid !== TEAM.uid, 'not-found');
     this.sql.exec('DELETE FROM resets WHERE uid = ? OR exp < ?', u.uid, Date.now());
     this.sql.exec('INSERT INTO resets (token_hash, uid, exp) VALUES (?, ?, ?)', hash, u.uid, Date.now() + DAY);
     return { token, username: u.username };
   },
+  // Mon appareil dit dans quel fuseau horaire je suis (pour les vœux de Team Papote)
+  tz(uid, { tz }) { this.setTz(uid, tz, true); },
   // Onglet caché depuis 2 minutes / de nouveau affiché
   away(uid, _msg, ws) {
     const att = ws.deserializeAttachment();
@@ -1919,7 +2007,7 @@ const OPS = {
     must(REPORT_REASONS.includes(reason), 'invalid');
     const r = this.one(this.msgSelect('m.id = ? AND m.chat_id = ?'), String(msgId), chatId);
     must(r && !r.deleted, 'not-found');
-    must(r.from_uid !== uid);
+    must(r.from_uid !== uid && r.from_uid !== TEAM.uid);
     must(this.hit(`report:${uid}`, 30, HOUR), 'too-many');
     // Ce que l'admin verra : le texte, mais jamais la photo ou le fichier lui-même
     let snap = r.text || '';
@@ -2096,7 +2184,7 @@ const OPS = {
       ? this.one('SELECT uid, username, email FROM users WHERE username_lower = ?', username.trim().replace(/^@/, '').toLowerCase())
       : this.one('SELECT uid, username, email FROM users WHERE uid = ?', String(other));
     must(u, 'not-found');
-    must(u.uid !== uid && !this.adminEmails().includes(u.email), 'refused');
+    must(u.uid !== uid && u.uid !== TEAM.uid && !this.adminEmails().includes(u.email), 'refused');
     if (banned) {
       const why = this.decision(reason, note);
       this.sql.exec('UPDATE users SET banned_at = ?, ban_reason = ? WHERE uid = ? AND banned_at IS NULL', Date.now(), why, u.uid);
@@ -2118,7 +2206,7 @@ const OPS = {
     must(this.isAdmin(uid));
     must(Number.isInteger(points) && points >= 1 && points <= POINTS.giftMax, 'invalid');
     const u = this.one('SELECT uid, username, banned_at FROM users WHERE uid = ?', String(other));
-    must(u, 'not-found');
+    must(u && u.uid !== TEAM.uid, 'not-found');
     must(!u.banned_at, 'banned');
     this.sql.exec('UPDATE users SET points = points + ? WHERE uid = ?', points, u.uid);
     const total = this.pointsOf(u.uid);
@@ -2133,7 +2221,7 @@ const OPS = {
       ? this.one('SELECT uid, username, email FROM users WHERE username_lower = ?', username.trim().replace(/^@/, '').toLowerCase())
       : this.one('SELECT uid, username, email FROM users WHERE uid = ?', String(other));
     must(u, 'not-found');
-    must(u.uid !== uid && !this.adminEmails().includes(u.email), 'refused');
+    must(u.uid !== uid && u.uid !== TEAM.uid && !this.adminEmails().includes(u.email), 'refused');
     this.sendTo([u.uid], { t: 'why', text: this.decision(reason, note) });
     await this.deleteAccount(u);
     return { username: u.username, list: this.bannedList() };
@@ -2147,8 +2235,8 @@ const OPS = {
       `SELECT u.uid, u.username, u.email, u.created_at, u.last_seen, u.banned_at, u.points,
        (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.uid = u.uid) AS spent,
        (SELECT COUNT(DISTINCT r.msg_id) FROM reports r WHERE r.author = u.uid AND r.reporter != 'auto') AS reported,
-       (SELECT COUNT(*) FROM members m WHERE m.uid = u.uid) AS chats
-       FROM users u ORDER BY u.username_lower`,
+       (SELECT COUNT(*) FROM members m WHERE m.uid = u.uid AND NOT EXISTS (SELECT 1 FROM members t WHERE t.chat_id = m.chat_id AND t.uid = ?)) AS chats
+       FROM users u WHERE u.uid != ? ORDER BY u.username_lower`, TEAM.uid, TEAM.uid,
     ).map((u) => ({
       uid: u.uid, username: u.username, createdAt: u.created_at, lastSeen: u.last_seen,
       online: !u.banned_at && this.isOnline(u.uid), banned: !!u.banned_at, bannedAt: u.banned_at,
@@ -2233,7 +2321,7 @@ const OPS = {
     // Ceux qui écrivent le plus pendant la période (messages encore là)
     const top = this.all(
       `SELECT m.from_uid AS uid, u.username, COUNT(*) AS n FROM messages m JOIN users u ON u.uid = m.from_uid
-       WHERE m.at >= ? GROUP BY m.from_uid ORDER BY n DESC LIMIT 10`, from,
+       WHERE m.at >= ? AND m.from_uid != ? GROUP BY m.from_uid ORDER BY n DESC LIMIT 10`, from, TEAM.uid,
     );
     const groupSizes = this.all(
       `SELECT COUNT(m.uid) AS n FROM chats c JOIN members m ON m.chat_id = c.id WHERE c.is_group = 1 GROUP BY c.id`,
@@ -2245,12 +2333,12 @@ const OPS = {
       hours,
       period: {
         kinds, replies, fwds, inGroups, inPrivate, top,
-        senders: count('SELECT COUNT(DISTINCT from_uid) AS n FROM messages WHERE at >= ?', from),
-        chats: count('SELECT COUNT(DISTINCT chat_id) AS n FROM messages WHERE at >= ?', from),
+        senders: count('SELECT COUNT(DISTINCT from_uid) AS n FROM messages WHERE at >= ? AND from_uid != ?', from, TEAM.uid),
+        chats: count('SELECT COUNT(DISTINCT chat_id) AS n FROM messages WHERE at >= ? AND from_uid != ?', from, TEAM.uid),
         photosSent: count(`SELECT COUNT(*) AS n FROM blobs WHERE at >= ? AND kind = 'image'`, from),
       },
       all: {
-        privateChats: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 0 AND accepted = 1'),
+        privateChats: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 0 AND accepted = 1 AND requested_by IS NOT ?', TEAM.uid),
         requests: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 0 AND accepted = 0'),
         groups: groupSizes.length,
         groupAvg: groupSizes.length ? groupSizes.reduce((a, b) => a + b, 0) / groupSizes.length : 0,
@@ -2264,7 +2352,7 @@ const OPS = {
         scheduled: count('SELECT COUNT(*) AS n FROM scheduled'),
         storage: count('SELECT COALESCE(SUM(size), 0) AS n FROM blobs'),
         files: count('SELECT COUNT(*) AS n FROM blobs'),
-        stored: count('SELECT COUNT(*) AS n FROM messages WHERE deleted = 0'),
+        stored: count('SELECT COUNT(*) AS n FROM messages WHERE deleted = 0 AND from_uid != ?', TEAM.uid),
         avatars: count('SELECT COUNT(*) AS n FROM users WHERE avatar IS NOT NULL AND banned_at IS NULL'),
         notifOff: count('SELECT COUNT(*) AS n FROM users WHERE notif_off = 1 AND banned_at IS NULL'),
         devices: count('SELECT COUNT(*) AS n FROM push_subs'),
@@ -2312,7 +2400,7 @@ const OPS = {
     let other = null;
     if (typeof name === 'string') other = this.one('SELECT uid FROM users WHERE username_lower = ? AND banned_at IS NULL', name.trim().toLowerCase());
     else if (typeof to === 'string') other = this.one('SELECT uid FROM users WHERE uid = ? AND banned_at IS NULL', to);
-    must(other, 'not-found');
+    must(other && other.uid !== TEAM.uid, 'not-found');
     must(other.uid !== uid, 'self');
     must(!this.one('SELECT 1 AS x FROM blocks WHERE uid = ? AND other = ?', uid, other.uid), 'you-blocked');
     must(!this.one('SELECT 1 AS x FROM blocks WHERE uid = ? AND other = ?', other.uid, uid), 'refused');
@@ -2358,7 +2446,7 @@ const OPS = {
     const friends = (u) => this.all(
       `SELECT m2.uid, x.username FROM members m1 JOIN chats c ON c.id = m1.chat_id AND c.is_group = 0 AND c.accepted = 1
        JOIN members m2 ON m2.chat_id = c.id AND m2.uid != m1.uid JOIN users x ON x.uid = m2.uid AND x.banned_at IS NULL
-       WHERE m1.uid = ?`, u,
+       WHERE m1.uid = ? AND m2.uid != ?`, u, TEAM.uid,
     );
     const theirs = new Set(friends(c.requested_by).map((f) => f.uid));
     return { names: friends(uid).filter((f) => theirs.has(f.uid)).map((f) => f.username).sort() };
@@ -2367,7 +2455,7 @@ const OPS = {
   // Refuser / annuler une demande, retirer un ami, supprimer un groupe
   remove(uid, { chatId }) {
     const c = this.chatRow(chatId);
-    must(c && this.isMember(chatId, uid));
+    must(c && this.isMember(chatId, uid) && !this.isTeamChat(c));
     if (c.is_group) must(c.created_by === uid || this.memberUids(chatId).length === 1);
     this.deleteChat(chatId);
   },
@@ -2481,7 +2569,7 @@ const OPS = {
   // Envoyer un message (texte, photo, fichier, GIF, sticker, sondage ; peut répondre à un autre message)
   send(uid, { chatId, mid, text, replyTo, blob, gif, sticker, poll, once }) {
     const c = this.chatRow(chatId);
-    must(c && c.accepted && this.isMember(chatId, uid));
+    must(c && c.accepted && this.isMember(chatId, uid) && !this.isTeamChat(c));
     must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
     // Déjà reçu (renvoyé après une coupure de réseau) : on ne le met pas deux fois
     const dup = this.one('SELECT from_uid, chat_id FROM messages WHERE id = ?', mid);
@@ -2572,7 +2660,7 @@ const OPS = {
     must(!r.once, 'no-forward-once');
     must(!r.game, 'no-forward-game');
     const c = this.chatRow(to);
-    must(c && c.accepted && this.isMember(to, uid), 'refused');
+    must(c && c.accepted && this.isMember(to, uid) && !this.isTeamChat(c), 'refused');
     must(typeof mid === 'string' && ID_RE.test(mid), 'invalid');
     if (this.one('SELECT 1 AS x FROM messages WHERE id = ?', mid)) return this.msgById(mid);
     const members = this.memberUids(to);
@@ -2699,7 +2787,7 @@ const OPS = {
 
   // Bloquer / débloquer quelqu'un
   block(uid, { other, blocked }) {
-    must(typeof other === 'string' && other !== uid && this.one('SELECT 1 AS x FROM users WHERE uid = ?', other), 'not-found');
+    must(typeof other === 'string' && other !== uid && other !== TEAM.uid && this.one('SELECT 1 AS x FROM users WHERE uid = ?', other), 'not-found');
     const id = [uid, other].sort().join('_');
     if (blocked) {
       this.sql.exec('INSERT OR IGNORE INTO blocks (uid, other, at) VALUES (?, ?, ?)', uid, other, Date.now());
@@ -2728,7 +2816,7 @@ const OPS = {
   // Messages éphémères : ils disparaissent un moment après l'envoi (0 = non)
   setEphemeral(uid, { chatId, ttl }) {
     const c = this.chatRow(chatId);
-    must(c && c.accepted && this.isMember(chatId, uid));
+    must(c && c.accepted && this.isMember(chatId, uid) && !this.isTeamChat(c));
     must([0, HOUR, DAY, 7 * DAY].includes(ttl), 'invalid');
     this.sql.exec('UPDATE chats SET ephemeral = ? WHERE id = ?', ttl, chatId);
     this.pushChat(chatId);
@@ -2760,7 +2848,7 @@ const OPS = {
   // (le son et l'image vont directement de l'un à l'autre)
   call(uid, { chatId, kind, data, callId }) {
     const c = this.chatRow(chatId);
-    must(c && c.accepted && !c.is_group && this.isMember(chatId, uid), 'refused');
+    must(c && c.accepted && !c.is_group && this.isMember(chatId, uid) && !this.isTeamChat(c), 'refused');
     must(['ring', 'offer', 'answer', 'ice', 'hangup', 'reject', 'busy', 'accept', 'screen', 'sound'].includes(kind), 'invalid');
     if (kind === 'sound') data = soundInfo(data);
     must(typeof callId === 'string' && ID_RE.test(callId), 'invalid');
@@ -2933,7 +3021,7 @@ const OPS = {
   // ⏰ Programmer un message (envoyé tout seul à l'heure choisie, même Papote fermé)
   schedule(uid, { chatId, text, at }) {
     const c = this.chatRow(chatId);
-    must(c && c.accepted && this.isMember(chatId, uid));
+    must(c && c.accepted && this.isMember(chatId, uid) && !this.isTeamChat(c));
     text = typeof text === 'string' ? text : '';
     must(text.trim().length > 0, 'empty');
     must(text.length <= 10000, 'too-long');
@@ -3419,6 +3507,7 @@ async function route(request, env, url) {
     const headers = new Headers(request.headers);
     headers.set('X-Papote-Uid', s.uid);
     headers.set('X-Papote-Sid', s.sid);
+    headers.set('X-Papote-Tz', request.cf?.timezone || '');
     return main.fetch(new Request(url.toString(), { headers }));
   }
 

@@ -8,6 +8,7 @@ export const POINTS = {
   bonusEvery: 50,  // et tous les 50 messages envoyés à un même ami...
   bonus: 10,       // ... on gagne ce bonus
   giftMax: 100000, // l'admin peut donner jusqu'à ce nombre de points en une fois
+  newYear: 50,     // offerts par Team Papote avec le message de bonne année (equipe.js)
 };
 
 // On porte un seul article de chaque sorte à la fois
