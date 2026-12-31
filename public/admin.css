@@ -118,7 +118,7 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
 
 .adm-table { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
 .adm-row {
-  display: grid; grid-template-columns: minmax(200px, 2.2fr) 1fr 1fr .8fr auto; align-items: center; gap: 12px;
+  display: grid; grid-template-columns: minmax(180px, 2.2fr) 1fr 1fr .6fr .75fr .7fr 134px; align-items: center; gap: 12px;
   padding: 12px 16px; border-top: 1px solid var(--line);
 }
 .adm-row:hover:not(.adm-row-head) { background: var(--panel-2); }
@@ -130,6 +130,7 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
 .adm-who-line strong { overflow: hidden; text-overflow: ellipsis; }
 .adm-who small { font-size: 12.5px; }
 .adm-cell { font-size: 14px; color: var(--muted); }
+.adm-cell.num { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .adm-cell.ok { color: var(--ok); font-weight: 600; }
 .adm-cell.warn { color: var(--warn); font-weight: 700; }
 .adm-quick { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
@@ -322,6 +323,17 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
   background: var(--text); color: var(--panel); font-size: 13px; font-weight: 600; box-shadow: 0 8px 24px rgba(0, 0, 0, .2);
 }
 
+/* ---------- Pas assez de place pour le tableau des comptes : une fiche par compte ---------- */
+@media (max-width: 1100px) {
+  .adm-row-head { display: none; }
+  .adm-row { grid-template-columns: 1fr auto; grid-template-areas: "who quick" "cells cells"; row-gap: 6px; }
+  .adm-row > .adm-who { grid-area: who; }
+  .adm-row > .adm-quick { grid-area: quick; }
+  .adm-row > .adm-cell { display: inline; font-size: 12.5px; grid-column: 1 / -1; padding-left: 52px; }
+  .adm-row > .adm-cell::before { content: attr(title) " : "; }
+  .adm-row > .adm-cell.none { display: none; }
+}
+
 /* ---------- Téléphone ---------- */
 @media (max-width: 820px) {
   .adm { grid-template-columns: 1fr; }
@@ -338,15 +350,8 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
   .adm-stats { grid-template-columns: repeat(2, 1fr); }
   .adm-todo { flex-wrap: wrap; }
   .adm-todo .btn { width: 100%; }
-  .adm-row-head { display: none; }
-  .adm-row { grid-template-columns: 1fr auto; grid-template-areas: "who quick" "cells cells"; row-gap: 6px; }
-  .adm-row > .adm-who { grid-area: who; }
-  .adm-row > .adm-quick { grid-area: quick; }
-  .adm-row > .adm-cell { display: inline; font-size: 12.5px; grid-column: 1 / -1; padding-left: 52px; }
-  .adm-row > .adm-cell::before { content: attr(title) " : "; }
   .adm-msg { max-width: 92%; }
   .adm-sep { display: none; }
-  .adm-row > .adm-cell.none { display: none; }
   .adm-toasts { bottom: calc(84px + env(safe-area-inset-bottom)); width: calc(100vw - 32px); }
   .st-chart { height: 180px; }
   .st-hbar { grid-template-columns: minmax(96px, auto) 1fr auto; font-size: 13px; }

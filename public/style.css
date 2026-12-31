@@ -1160,3 +1160,134 @@ input[readonly] { opacity: .75; }
   animation-duration: 0s !important; animation-iteration-count: 1 !important;
   transition-duration: 0s !important; scroll-behavior: auto !important;
 }
+
+/* ---------- Points et boutique (les articles sont dans boutique.js) ---------- */
+.coin { flex: none; fill: #e5a50a; stroke: none; }
+.coin path { fill: #fff8e1; }
+/* Mes points, en haut de la liste des discussions */
+.shop-bar { width: calc(100% - 32px); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); text-align: left; }
+.shop-bar .coin { width: 22px; height: 22px; }
+.shop-bar span { font-variant-numeric: tabular-nums; }
+/* « +1 » qui monte au-dessus du bouton Envoyer */
+.composer { position: relative; }
+.gain {
+  position: absolute; right: 16px; bottom: 100%; width: 46px; text-align: center; pointer-events: none;
+  font-weight: 800; font-size: 15px; color: #a86a00; animation: gain 1.2s ease-out forwards;
+}
+:root[data-mode="dark"] .gain { color: #ffd257; }
+@keyframes gain { 0% { transform: translateY(12px); opacity: 0; } 25% { opacity: 1; } 70% { opacity: 1; } 100% { transform: translateY(-14px); opacity: 0; } }
+
+/* La fenêtre : en haut on se voit avec l'article, en dessous on choisit */
+.settings.shop { width: min(520px, calc(100% - 32px)); max-height: min(760px, calc(100dvh - 32px)); }
+.shop .settings-head { gap: 8px; }
+.shop-balance { display: flex; align-items: center; gap: 6px; margin-left: auto; font-size: 15px; font-variant-numeric: tabular-nums; }
+.shop-stage { flex: none; display: flex; align-items: center; gap: 20px; padding: 22px 24px; background: var(--bg); border-bottom: 1px solid var(--line); }
+.shop-me { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.shop-me > strong { font-size: 18px; max-width: 100%; }
+.shop-me .bubble { max-width: 100%; }
+.shop-buy { flex: none; display: flex; align-items: center; gap: 12px; min-height: 62px; padding: 10px 20px; }
+.shop-buy p { flex: 1; margin: 0; font-size: 14px; font-weight: 600; line-height: 1.35; }
+.shop-tabs { flex: none; margin: 0 20px; }
+.shop-grid { flex: 1; min-height: 130px; overflow-y: auto; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); align-content: start; gap: 8px; padding: 12px 20px; }
+.shop-grid[data-kind="badge"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.shop-item {
+  display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; padding: 6px 6px 10px;
+  border: 1px solid var(--line); border-radius: 14px; background: var(--panel); color: var(--text); font-size: 14px;
+}
+.shop-item:hover { background: var(--panel-2); }
+.shop-item[aria-pressed="true"] { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.shop-look { display: grid; place-items: center; width: 100%; height: 64px; min-width: 0; }
+.shop-look strong { max-width: 100%; font-size: 16px; }
+.shop-look .bubble { max-width: 100%; align-self: center; font-size: 14px; padding: 7px 12px; animation: none; }
+.shop-emoji { font-size: 32px; line-height: 1; }
+.shop-label { font-weight: 600; }
+.shop-price { display: flex; align-items: center; gap: 4px; min-height: 20px; font-size: 13px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.shop-price .coin { width: 15px; height: 15px; }
+.shop-price.short { color: var(--muted); font-weight: 500; }
+.shop-price.mine { color: var(--muted); }
+.shop-price.on { color: var(--accent-text); }
+.shop-rules { flex: none; margin: 0; padding: 12px 20px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
+@media (max-width: 760px) {
+  .settings.shop { width: 100%; max-height: 94dvh; }
+  .shop-stage { padding: 16px 20px; gap: 16px; }
+}
+@media (max-height: 620px) {
+  /* Petit écran : toute la fenêtre défile, pas seulement la grille */
+  .settings.shop { overflow-y: auto; }
+  .shop-grid { flex: none; overflow: visible; }
+}
+
+/* Le pseudo et son badge : si c'est trop long, le pseudo se coupe mais le badge reste */
+.who { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: bottom; }
+.pseudo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.badge { flex: none; font-size: .9em; line-height: 1; }
+
+/* Cadres autour de la photo : un anneau, percé au milieu */
+.avatar { --ring: 3px; }
+.avatar.small { --ring: 2px; }
+.avatar.big { --ring: 5px; }
+.avatar[data-cadre^="cadre-"]::before {
+  content: ''; position: absolute; inset: calc(-1px - var(--ring)); border-radius: 50%; pointer-events: none;
+  background: var(--cadre);
+  -webkit-mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + .7px));
+  mask: radial-gradient(farthest-side, transparent calc(100% - var(--ring)), #000 calc(100% - var(--ring) + .7px));
+}
+.avatar.online::after { z-index: 1; }
+.profile { margin-top: 12px; } /* la place du cadre */
+.avatar[data-cadre="cadre-pointilles"] { --cadre: repeating-conic-gradient(var(--accent) 0 20deg, transparent 20deg 30deg); }
+.avatar[data-cadre="cadre-soleil"] {
+  --ring: 6px;
+  --cadre: radial-gradient(closest-side, #f9b115 80%, transparent calc(80% + .7px)), repeating-conic-gradient(from -8deg, #f9b115 0 16deg, transparent 16deg 30deg);
+}
+.avatar.big[data-cadre="cadre-soleil"] { --ring: 10px; }
+.avatar[data-cadre="cadre-feu"] { --cadre: repeating-conic-gradient(#e11d2e 0, #f97316 14deg, #fde047 24deg, #f97316 32deg, #e11d2e 45deg); }
+.avatar[data-cadre="cadre-glace"] { --cadre: repeating-conic-gradient(#e6f8ff 0 9deg, #8fdcff 9deg 26deg, #38a9e8 26deg 45deg); }
+.avatar[data-cadre="cadre-or"] { --cadre: conic-gradient(from 40deg, #8a5a00, #ffe9a3, #c98a00, #fff3c4, #9a6700, #ffd54a, #8a5a00); }
+.avatar[data-cadre="cadre-arcenciel"] { --cadre: conic-gradient(#f43f5e, #f97316, #eab308, #22c55e, #06b6d4, #6366f1, #d946ef, #f43f5e); }
+.avatar[data-cadre="cadre-arcenciel"]::before { animation: spin 7s linear infinite; }
+
+/* Couleurs de pseudo : foncées le jour, claires la nuit, pour rester lisibles */
+.pseudo[data-pseudo^="pseudo-"] { background: linear-gradient(90deg, var(--colors)); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.pseudo[data-pseudo="pseudo-menthe"] { --colors: #0f766e, #15803d; }
+.pseudo[data-pseudo="pseudo-lagon"] { --colors: #0369a1, #4338ca; }
+.pseudo[data-pseudo="pseudo-braise"] { --colors: #b91c1c, #c2410c; }
+.pseudo[data-pseudo="pseudo-bonbon"] { --colors: #be185d, #7e22ce; }
+.pseudo[data-pseudo="pseudo-or"] { --colors: #7a4f00, #b07400, #7a4f00; }
+.pseudo[data-pseudo="pseudo-arcenciel"] { --colors: #c81e4a, #b45309, #15803d, #0369a1, #7e22ce; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-menthe"] { --colors: #5eead4, #86efac; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-lagon"] { --colors: #38bdf8, #a5b4fc; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-braise"] { --colors: #f87171, #fbbf24; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-bonbon"] { --colors: #f9a8d4, #d8b4fe; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-or"] { --colors: #fde68a, #f5b301, #fde68a; }
+:root[data-mode="dark"] .pseudo[data-pseudo="pseudo-arcenciel"] { --colors: #fb7185, #fbbf24, #4ade80, #38bdf8, #c4b5fd; }
+
+/* Styles de bulle : --ink = le texte, --paper = le fond (les mêmes le jour et la nuit) */
+.bubble[data-bulle^="bulle-"] { background: var(--paper); color: var(--ink); border-color: color-mix(in srgb, var(--ink) 18%, var(--paper)); }
+.bubble[data-bulle^="bulle-"] > time { opacity: .8; }
+.bubble[data-bulle^="bulle-"] .quote { border-left-color: currentColor; background: color-mix(in srgb, currentColor 13%, transparent); }
+.bubble[data-bulle^="bulle-"] .quote strong, .bubble[data-bulle^="bulle-"] .mention, .bubble[data-bulle^="bulle-"] .msg-link { color: inherit; }
+.bubble[data-bulle^="bulle-"] .vplay, .bubble[data-bulle^="bulle-"] .once-open { background: var(--ink); color: var(--paper); }
+/* Dans un groupe, le pseudo garde sa couleur : il est posé sur une petite étiquette */
+.bubble[data-bulle^="bulle-"] .sender { width: fit-content; max-width: 100%; margin-bottom: 5px; padding: 1px 8px; border-radius: 8px; background: var(--panel); }
+.bubble[data-bulle="bulle-peche"] { --ink: #5b2a12; --paper: #ffd8bf; }
+.bubble[data-bulle="bulle-menthe"] { --ink: #0f3d2b; --paper: #c3f0da; }
+.bubble[data-bulle="bulle-ocean"] {
+  --ink: #ffffff; --paper: #0b5f9e;
+  background: radial-gradient(circle at 50% 130%, transparent 11px, #ffffff2e 11.5px 13px, transparent 13.5px) 0 100% / 22px 14px repeat-x, linear-gradient(160deg, #0a6fae, #0a4684);
+}
+.bubble[data-bulle="bulle-cahier"] {
+  --ink: #1c3f94; --paper: #fffdf3;
+  background: linear-gradient(90deg, transparent 11px, #f08a8a 11px 12px, transparent 12px), repeating-linear-gradient(transparent 0 calc(1.4em - 1px), #c9d9f2 calc(1.4em - 1px) 1.4em) 0 9px, #fffdf3;
+}
+:root .bubble[data-bulle="bulle-cahier"] { padding-left: 20px; line-height: 1.4; }
+.bubble[data-bulle="bulle-hacker"] { --ink: #4ade80; --paper: #07130b; font-family: ui-monospace, "Cascadia Mono", Menlo, Consolas, monospace; }
+.bubble[data-bulle="bulle-galaxie"] {
+  --ink: #f5eeff; --paper: #2a1660;
+  /* Les étoiles restent au bord : au milieu du texte, on dirait des points */
+  background:
+    radial-gradient(circle, #ffffffe6 .9px, transparent 1.5px) 9px 2px / 43px 6px repeat-x, radial-gradient(circle, #ffffffb3 .8px, transparent 1.4px) 24px calc(100% - 2px) / 31px 6px repeat-x,
+    linear-gradient(135deg, #1a1048, #4c1d7d 55%, #14306b);
+}
+@media (prefers-reduced-motion: reduce) {
+  .gain, .avatar[data-cadre="cadre-arcenciel"]::before { animation-duration: 0s; animation-iteration-count: 1; }
+}

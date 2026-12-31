@@ -140,6 +140,13 @@
         </div>
       </header>
 
+      <!-- Mes points, et la boutique pour les dépenser -->
+      <button class="admin-bar shop-bar" id="shopBtn" type="button">
+        <svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg>
+        <span id="shopPoints">0 point</span>
+        Boutique
+        <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
       <a class="admin-bar" id="adminBtn" href="/admin.html" hidden>
         <svg viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.5 8.5-8 10-4.5-1.5-8-5-8-10V6z"/><path d="M9 12l2 2 4-4"/></svg>
         <span>Tableau de bord admin</span>
@@ -513,6 +520,31 @@
     </header>
     <div class="settings-body group-body" id="groupBody"></div>
     <footer class="settings-foot" id="groupFoot"></footer>
+  </dialog>
+
+  <!-- La boutique : on touche un article pour l'essayer, puis on l'achète (remplie par app.js) -->
+  <dialog id="shopDialog" class="settings shop" aria-labelledby="shopTitle">
+    <header class="settings-head">
+      <h2 id="shopTitle">Boutique</h2>
+      <strong class="shop-balance"><svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg><span id="shopBalance"></span></strong>
+      <button class="icon-btn" type="button" id="shopClose" aria-label="Fermer">
+        <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="shop-stage">
+      <span class="avatar big" id="shopAvatar"></span>
+      <div class="shop-me">
+        <strong id="shopName"></strong>
+        <div class="bubble" id="shopBubble">Voilà ce que tes amis verront !</div>
+      </div>
+    </div>
+    <div class="shop-buy">
+      <p id="shopMsg" role="status"></p>
+      <button class="btn primary small" type="button" id="shopAct" hidden></button>
+    </div>
+    <div class="segmented shop-tabs" id="shopTabs"></div>
+    <div class="shop-grid" id="shopGrid"></div>
+    <p class="shop-rules" id="shopRules"></p>
   </dialog>
 
   <!-- Voir une photo en grand -->

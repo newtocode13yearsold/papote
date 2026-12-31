@@ -12,6 +12,7 @@ import {
   enc, b64url, unb64url, randomId, cut, Refuse, must, pushSubOk, newVapid, readVapid, sendPush,
 } from './outils.js';
 import { proRoute } from './pro.js';
+import { POINTS, itemById } from '../public/boutique.js';
 export { Pro } from './pro.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -69,6 +70,11 @@ function sameString(a, b) {
 async function sha256(text) {
   return b64url(await crypto.subtle.digest('SHA-256', enc.encode(text)));
 }
+// Ce qu'une personne porte (rangé en texte dans la base) : { cadre: 'cadre-or', badge: … }
+function readWorn(text) {
+  try { return JSON.parse(text || '{}') || {}; } catch { return {}; }
+}
+function withWorn(u) { return { ...u, worn: readWorn(u.worn) }; }
 function fileLabel(kind, type, name) {
   if (kind === 'voice') return '🎤 Message vocal';
   if (kind === 'image' || type.startsWith('image/')) return '📷 Photo';
@@ -263,6 +269,15 @@ export class Papote extends DurableObject {
     s.exec(`CREATE TABLE IF NOT EXISTS contacts (
       id TEXT PRIMARY KEY, code_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, uid TEXT, name TEXT NOT NULL DEFAULT '',
       text TEXT NOT NULL, at INTEGER NOT NULL, answer TEXT, done_at INTEGER
+    )`);
+    // Points gagnés en discutant, articles achetés dans la boutique, et ceux que je porte
+    this.addColumn('users', 'points', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('users', 'worn', 'TEXT');
+    // Pour compter les points : mes messages envoyés en tout, et à chaque ami
+    this.addColumn('users', 'sent', 'INTEGER NOT NULL DEFAULT 0');
+    s.exec('CREATE TABLE IF NOT EXISTS talk (uid TEXT NOT NULL, other TEXT NOT NULL, n INTEGER NOT NULL, PRIMARY KEY (uid, other))');
+    s.exec(`CREATE TABLE IF NOT EXISTS purchases (
+      uid TEXT NOT NULL, item TEXT NOT NULL, price INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uid, item)
     )`);
     this.addColumn('users', 'ban_reason', 'TEXT');
     // Comptes bannis par l'admin (ne peuvent plus se connecter)
@@ -512,6 +527,12 @@ export class Papote extends DurableObject {
       personnes_bloquees: this.all('SELECT other, at FROM blocks WHERE uid = ?', uid).map((b) => ({ pseudo: name(b.other), le: D(b.at) })),
       invitations_recues: this.all('SELECT c.title, i.by_uid, i.at FROM invites i JOIN chats c ON c.id = i.chat_id WHERE i.uid = ?', uid).map((i) => ({ groupe: i.title, par: name(i.by_uid), le: D(i.at) })),
       stickers: this.all('SELECT id, at FROM stickers WHERE uid = ? AND removed = 0', uid).map((x) => ({ fichier: `/api/sticker/${x.id}`, le: D(x.at) })),
+      points: u.points,
+      messages_comptes_pour_les_points: {
+        total: u.sent,
+        par_ami: this.all('SELECT f.username, t.n FROM talk t JOIN users f ON f.uid = t.other WHERE t.uid = ?', uid).map((x) => ({ ami: x.username, messages: x.n })),
+      },
+      achats_boutique: this.all('SELECT item, price, at FROM purchases WHERE uid = ? ORDER BY at', uid).map((x) => ({ article: x.item, prix: x.price, porte: Object.values(readWorn(u.worn)).includes(x.item), le: D(x.at) })),
       reactions: this.all('SELECT msg_id AS message, emoji FROM reactions WHERE uid = ?', uid),
       votes: this.all('SELECT msg_id AS message, opt AS reponse FROM votes WHERE uid = ?', uid),
       messages_enregistres: this.all('SELECT msg_id, at FROM stars WHERE uid = ?', uid).map((x) => ({ message: x.msg_id, le: D(x.at) })),
@@ -647,10 +668,11 @@ export class Papote extends DurableObject {
     this.dropInvites('uid = ? OR by_uid = ?', uid, uid);
     const walls = Object.keys(this.wallsOf(uid));
     const stickers = this.all('SELECT id FROM stickers WHERE uid = ?', uid).map((r) => r.id);
-    for (const t of ['sessions', 'push_subs', 'scheduled', 'stars', 'hidden', 'stickers', 'reactions', 'votes', 'views', 'resets', 'notices', 'contacts']) {
+    for (const t of ['sessions', 'push_subs', 'scheduled', 'stars', 'hidden', 'stickers', 'reactions', 'votes', 'views', 'resets', 'notices', 'contacts', 'purchases']) {
       this.sql.exec(`DELETE FROM ${t} WHERE uid = ?`, uid);
     }
     this.sql.exec('DELETE FROM blocks WHERE uid = ? OR other = ?', uid, uid);
+    this.sql.exec('DELETE FROM talk WHERE uid = ? OR other = ?', uid, uid);
     this.sql.exec('DELETE FROM users WHERE uid = ?', uid);
     this.sendAll({ t: 'personGone', uid });
     const store = (name) => this.env.BLOBS.getByName(name);
@@ -761,8 +783,8 @@ export class Papote extends DurableObject {
   }
   // Photo ou humeur changée : seuls ceux qui me connaissent déjà sont prévenus
   sendPerson(uid) {
-    const u = this.one('SELECT uid, username, avatar, status FROM users WHERE uid = ?', uid);
-    if (u) this.sendTo([uid, ...this.knowers(uid), ...this.adminUids()], { t: 'person', person: u });
+    const u = this.one('SELECT uid, username, avatar, status, worn FROM users WHERE uid = ?', uid);
+    if (u) this.sendTo([uid, ...this.knowers(uid), ...this.adminUids()], { t: 'person', person: withWorn(u) });
   }
   // Ceux qui me connaissent : on a une conversation ensemble (même une demande d'ami ou un groupe),
   // ou ils m'ont bloqué (pour pouvoir me débloquer)
@@ -776,19 +798,19 @@ export class Papote extends DurableObject {
   // Les comptes que JE connais (pas tous les inscrits : on trouve les autres en cherchant leur pseudo)
   knownPeople(uid) {
     return this.all(
-      `SELECT uid, username, avatar, status FROM users
+      `SELECT uid, username, avatar, status, worn FROM users
        WHERE uid != ? AND banned_at IS NULL AND (
          uid IN (SELECT m2.uid FROM members m1 JOIN members m2 ON m2.chat_id = m1.chat_id WHERE m1.uid = ?)
          OR uid IN (SELECT other FROM blocks WHERE uid = ?))
        ORDER BY username_lower`, uid, uid, uid,
-    );
+    ).map(withWorn);
   }
   // Nouvelle conversation (demande d'ami, groupe) : chacun reçoit la photo et l'humeur des autres
   introduce(chatId) {
     const rows = this.all(
-      `SELECT u.uid, u.username, u.avatar, u.status FROM members m JOIN users u ON u.uid = m.uid
+      `SELECT u.uid, u.username, u.avatar, u.status, u.worn FROM members m JOIN users u ON u.uid = m.uid
        WHERE m.chat_id = ? AND u.banned_at IS NULL`, chatId,
-    );
+    ).map(withWorn);
     for (const p of rows) this.sendTo(rows.filter((r) => r.uid !== p.uid).map((r) => r.uid), { t: 'person', person: p });
   }
 
@@ -859,6 +881,32 @@ export class Papote extends DurableObject {
   }
   stickersOf(uid) {
     return this.all('SELECT id, w, h FROM stickers WHERE uid = ? AND removed = 0 ORDER BY at DESC', uid);
+  }
+
+  // ---------- Points et boutique (prix et règles : public/boutique.js) ----------
+  // À appeler quand un message vient d'être enregistré : 1 point tous les 3 messages, et un bonus tous
+  // les 50 messages envoyés à un même ami. Seul dans un groupe, rien ne compte.
+  earnPoints(uid, chatId) {
+    const others = this.memberUids(chatId).filter((o) => o !== uid);
+    if (!others.length) return;
+    const { sent } = this.one('UPDATE users SET sent = sent + 1 WHERE uid = ? RETURNING sent', uid);
+    let gain = sent % POINTS.every === 0 ? 1 : 0;
+    if (!this.chatRow(chatId).is_group) {
+      const { n } = this.one('INSERT INTO talk (uid, other, n) VALUES (?, ?, 1) ON CONFLICT (uid, other) DO UPDATE SET n = n + 1 RETURNING n', uid, others[0]);
+      if (n % POINTS.bonusEvery === 0) gain += POINTS.bonus;
+    }
+    if (!gain) return;
+    this.sql.exec('UPDATE users SET points = points + ? WHERE uid = ?', gain, uid);
+    this.sendTo([uid], { t: 'points', points: this.pointsOf(uid), gain, chatId });
+  }
+  pointsOf(uid) { return this.one('SELECT points FROM users WHERE uid = ?', uid)?.points || 0; }
+  owns(uid, item) { return !!this.one('SELECT 1 AS x FROM purchases WHERE uid = ? AND item = ?', uid, item); }
+  shopOf(uid) {
+    return {
+      points: this.pointsOf(uid),
+      owned: this.all('SELECT item FROM purchases WHERE uid = ?', uid).map((r) => r.item),
+      worn: readWorn(this.one('SELECT worn FROM users WHERE uid = ?', uid)?.worn),
+    };
   }
 
   // ---------- Messages enregistrés (⭐) ----------
@@ -1562,6 +1610,7 @@ export class Papote extends DurableObject {
       walls: this.wallsOf(uid),
       stickers: this.stickersOf(uid),
       stars: this.starsOf(uid),
+      shop: this.shopOf(uid), // mes points, mes achats, et ce que je porte
       archived: this.archivedOf(uid),
       nicks: this.nicksOf(uid),
       scheduled: this.scheduledOf(uid),
@@ -2082,7 +2131,8 @@ const OPS = {
     const now = Date.now();
     const admins = this.adminEmails();
     const users = this.all(
-      `SELECT u.uid, u.username, u.email, u.created_at, u.last_seen, u.banned_at,
+      `SELECT u.uid, u.username, u.email, u.created_at, u.last_seen, u.banned_at, u.points,
+       (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.uid = u.uid) AS spent,
        (SELECT COUNT(DISTINCT r.msg_id) FROM reports r WHERE r.author = u.uid AND r.reporter != 'auto') AS reported,
        (SELECT COUNT(*) FROM members m WHERE m.uid = u.uid) AS chats
        FROM users u ORDER BY u.username_lower`,
@@ -2090,6 +2140,7 @@ const OPS = {
       uid: u.uid, username: u.username, createdAt: u.created_at, lastSeen: u.last_seen,
       online: !u.banned_at && this.isOnline(u.uid), banned: !!u.banned_at, bannedAt: u.banned_at,
       admin: admins.includes(u.email), me: u.uid === uid, reported: u.reported, chats: u.chats,
+      points: u.points, spent: u.spent, // ce qu'il lui reste, et ce qu'il a dépensé dans la boutique
     }));
     const count = (sql, ...a) => this.one(sql, ...a)?.n || 0;
     return {
@@ -2104,6 +2155,8 @@ const OPS = {
         // Il est rangé heure par heure : on prend l'heure en cours + les 23 d'avant (≈ 24 h).
         messagesToday: count('SELECT COALESCE(SUM(n), 0) AS n FROM tally WHERE hour > ?', Math.floor((now - DAY) / HOUR)),
         groups: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 1'),
+        points: users.reduce((n, u) => n + u.points, 0),
+        spent: users.reduce((n, u) => n + u.spent, 0),
         reports: this.pendingReports(),
         contacts: count('SELECT COUNT(*) AS n FROM contacts WHERE done_at IS NULL'),
         reportsDone: count('SELECT COUNT(DISTINCT msg_id) AS n FROM reports WHERE done = 1'),
@@ -2235,10 +2288,10 @@ const OPS = {
     must(/^[a-z0-9_.]{3,20}$/.test(q), 'invalid');
     must(this.hit(`find:${uid}`, 300, HOUR), 'too-many');
     return this.all(
-      `SELECT uid, username, avatar, status FROM users
+      `SELECT uid, username, avatar, status, worn FROM users
        WHERE username_lower = ? AND uid != ? AND banned_at IS NULL
          AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.uid = users.uid AND b.other = ?)`, q, uid, uid,
-    );
+    ).map(withWorn);
   },
 
   // Demande d'ami (avec l'uid ou le pseudo)
@@ -2493,6 +2546,7 @@ const OPS = {
     const msg = this.msgById(mid);
     this.sendTo(members, { t: 'msg', chatId, msg });
     this.pushChat(chatId);
+    this.earnPoints(uid, chatId);
     this.notifyMessage(uid, c, members, isOnce ? '' : text, last, !!(b || g || st || pl || gm));
     return msg;
   },
@@ -2542,6 +2596,7 @@ const OPS = {
     const msg = this.msgById(mid);
     this.sendTo(members, { t: 'msg', chatId: to, msg });
     this.pushChat(to);
+    this.earnPoints(uid, to);
     this.notifyMessage(uid, c, members, r.text, '↪️ ' + last, !!(row.blob_id || row.gif || row.sticker || row.poll));
     return msg;
   },
@@ -2578,6 +2633,30 @@ const OPS = {
     this.sql.exec('UPDATE users SET status = ? WHERE uid = ?', status || null, uid);
     this.sendPerson(uid);
     return { status };
+  },
+
+  // 🛍️ Acheter un article de la boutique avec mes points (on le porte tout de suite)
+  buy(uid, { item }) {
+    const it = itemById(item);
+    must(it, 'not-found');
+    must(!this.owns(uid, it.id), 'already-bought');
+    must(this.pointsOf(uid) >= it.price, 'not-enough-points');
+    this.sql.exec('UPDATE users SET points = points - ? WHERE uid = ?', it.price, uid);
+    this.sql.exec('INSERT INTO purchases (uid, item, price, at) VALUES (?, ?, ?, ?)', uid, it.id, it.price, Date.now());
+    return OPS.wear.call(this, uid, { item: it.id, on: true });
+  },
+  // Porter un article acheté, ou l'enlever (il reste à moi)
+  wear(uid, { item, on }) {
+    const it = itemById(item);
+    must(it && this.owns(uid, it.id), 'not-found');
+    const { worn } = this.shopOf(uid);
+    if (on) worn[it.kind] = it.id;
+    else if (worn[it.kind] === it.id) delete worn[it.kind];
+    this.sql.exec('UPDATE users SET worn = ? WHERE uid = ?', JSON.stringify(worn), uid);
+    const shop = this.shopOf(uid);
+    this.sendTo([uid], { t: 'shop', shop });
+    this.sendPerson(uid);
+    return shop;
   },
 
   // Couper / remettre toutes les notifications (sur tous mes appareils)

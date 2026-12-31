@@ -3,6 +3,7 @@
 // comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
 import { api, newId } from './api.js';
 import { findDanger } from './safety.js';
+import { POINTS, KINDS, ITEMS, itemById } from './boutique.js';
 
 const $ = (id) => document.getElementById(id);
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
@@ -29,6 +30,8 @@ let nicks = {};         // uid -> surnom que je lui ai donné (moi seul le vois)
 let scheduled = [];     // mes messages programmés [{ id, chatId, text, at }]
 let invites = [];       // invitations dans des groupes [{ chatId, title, by, members }]
 let showArchived = false; // la liste des archivées est dépliée
+let shop = { points: 0, owned: [], worn: {} }; // mes points, mes achats, et ce que je porte
+let peopleWorn = new Map(); // uid -> ce que la personne porte { cadre, pseudo, bulle, badge }
 const serverNow = () => Date.now() + serverOffset;
 
 // ---------- Petits outils ----------
@@ -61,14 +64,29 @@ function avatarUrl(uid) {
   const v = me && uid === me.uid ? me.avatar : avatars.get(uid);
   return uid && v ? `/api/avatar/${uid}?v=${encodeURIComponent(v)}` : null;
 }
-function paintAvatar(el, name, uid = null) {
+function paintAvatar(el, name, uid = null, worn = wornOf(uid)) {
   const url = avatarUrl(uid);
+  el.dataset.cadre = worn.cadre || '';
   el.textContent = url ? '' : (name || '?').charAt(0);
   // backgroundColor et pas background : le raccourci écraserait le « cover / center » du CSS
   // et on ne verrait plus qu'un coin de la photo
   el.style.backgroundColor = colorFor(name);
   el.style.backgroundImage = url ? `url("${url}")` : '';
   el.classList.toggle('photo', !!url);
+}
+
+// Ce que quelqu'un porte (acheté dans la boutique)
+function wornOf(uid) { return (me && uid === me.uid ? shop.worn : peopleWorn.get(uid)) || {}; }
+// Le pseudo, avec sa couleur et son badge s'il en a
+function paintName(el, name, worn) {
+  const badge = itemById(worn.badge);
+  if (!worn.pseudo && !badge) { el.textContent = name; return; }
+  const who = mk('span', 'who');
+  const text = mk('span', 'pseudo', name);
+  text.dataset.pseudo = worn.pseudo || '';
+  who.append(text);
+  if (badge) who.append(mk('span', 'badge', badge.emoji));
+  el.replaceChildren(who);
 }
 
 function toDate(ts) { return typeof ts === 'number' ? new Date(ts) : new Date(); }
@@ -129,6 +147,8 @@ function friendlyError(err) {
     'bad-time': 'Choisis une heure dans le futur (dans 60 jours maximum).',
     'too-many-scheduled': '30 messages programmés maximum.',
     empty: 'Le message est vide.',
+    'already-bought': 'Tu l’as déjà acheté.',
+    'not-enough-points': 'Tu n’as pas assez de points.',
   };
   return map[code] || 'Oups, une erreur est survenue. Réessaie.';
 }
@@ -412,6 +432,8 @@ function onServer(ev) {
     case 'stars': stars = ev.stars || []; refreshStars(); break;
     case 'archived': archived = ev.archived || []; renderLists(); break;
     case 'nicks': nicks = ev.nicks || {}; onNicks(); break;
+    case 'points': onPoints(ev); break;
+    case 'shop': onShop(ev.shop); break;
     case 'scheduled': scheduled = ev.list || []; paintChatFlags(); refreshScheduleDialog(); break;
     case 'notice': if (ev.from !== me?.uid && ev.chatId === openChatId) toast(ev.text); break;
     case 'call': onCallSignal(ev); break;
@@ -442,6 +464,7 @@ function onReady(s) {
   me = { uid: s.me.uid, username: s.me.username, avatar: s.me.avatar || null, status: s.me.status || '' };
   people = s.people;
   peopleStatus = new Map(people.filter((p) => p.status).map((p) => [p.uid, p.status]));
+  peopleWorn = new Map(people.map((p) => [p.uid, p.worn]));
   muted = s.muted || [];
   blocks = s.blocks || [];
   walls = s.walls || {};
@@ -496,11 +519,10 @@ function onReady(s) {
     // Les couleurs choisies sur un autre appareil reviennent avec le compte
     if (s.me.prefs) Theme.set(s.me.prefs);
     refreshSettingsUI();
-    $('meName').textContent = me.username;
     show('app');
     refreshNotifUI();
   }
-  paintAvatar($('meAvatar'), me.username, me.uid);
+  onShop(s.shop || shop);
   // Clic sur une notification alors que Papote était fermé : #chat=... ouvre la bonne conversation
   const hm = location.hash.match(/^#chat=([A-Za-z0-9_]+)$/);
   if (hm) {
@@ -569,6 +591,8 @@ function onPerson(p) {
   }
   if (p.avatar) avatars.set(p.uid, p.avatar); else avatars.delete(p.uid);
   if (p.status) peopleStatus.set(p.uid, p.status); else peopleStatus.delete(p.uid);
+  const newLook = JSON.stringify(p.worn || {}) !== JSON.stringify(wornOf(p.uid));
+  peopleWorn.set(p.uid, p.worn);
   const known = people.find((x) => x.uid === p.uid);
   if (known) Object.assign(known, p);
   else {
@@ -578,7 +602,8 @@ function onPerson(p) {
   peopleByUid.set(p.uid, p.username);
   renderLists();
   const c = chats.find((x) => x.id === openChatId);
-  if (c) { paintChatAvatar($('chatAvatar'), c); paintChatStatus(); }
+  if (c) { paintChatHead(c); paintChatStatus(); }
+  if (newLook) repaintMessagesOf(p.uid);
 }
 
 function onStatus({ uid, online, lastSeen }) {
@@ -627,6 +652,7 @@ function cleanup() {
   endCall(null, { silent: true });
   invites = []; muted = []; blocks = []; walls = {}; stickers = []; gcalls = {};
   stars = []; archived = []; nicks = {}; scheduled = []; showArchived = false;
+  shop = { points: 0, owned: [], worn: {} }; peopleWorn = new Map();
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
   $('peopleList').replaceChildren();
@@ -652,6 +678,11 @@ function chatTitle(chat) { return isGroup(chat) ? (chat.title || 'Groupe') : oth
 function paintChatAvatar(el, chat) {
   paintAvatar(el, chatTitle(chat), isGroup(chat) ? null : otherUid(chat));
   el.classList.toggle('group', isGroup(chat));
+}
+// En haut de la conversation : le nom et la photo
+function paintChatHead(chat) {
+  paintName($('chatName'), chatTitle(chat), isGroup(chat) ? {} : wornOf(otherUid(chat)));
+  paintChatAvatar($('chatAvatar'), chat);
 }
 function isPinned(chatId) { return pins.includes(chatId); }
 
@@ -749,7 +780,7 @@ function renderLists() {
     if (!group && isOnline(otherUid(c))) { av.classList.add('online'); av.title = 'En ligne'; }
     const info = document.createElement('div'); info.className = 'info';
     const name = document.createElement('div'); name.className = 'name';
-    const nm = document.createElement('span'); nm.className = 'nm'; nm.textContent = chatTitle(c);
+    const nm = document.createElement('span'); nm.className = 'nm'; paintName(nm, chatTitle(c), group ? {} : wornOf(otherUid(c)));
     const tm = document.createElement('span'); tm.className = 'time'; tm.textContent = c.lastText ? shortTime(at) : '';
     if (isMuted(c.id)) {
       const mu = document.createElement('span');
@@ -830,7 +861,7 @@ function findPeople() {
       if (searchText() !== q) return; // on a tapé autre chose entre-temps
       found = res || [];
       foundFor = q;
-      for (const p of found) if (p.avatar) avatars.set(p.uid, p.avatar);
+      for (const p of found) { if (p.avatar) avatars.set(p.uid, p.avatar); peopleWorn.set(p.uid, p.worn); }
       renderPeople();
     } catch (err) {
       console.error(err);
@@ -1053,8 +1084,7 @@ function openChat(chatId) {
   $('chatEmpty').hidden = true;
   $('chatInner').hidden = false;
   $('app').classList.add('in-chat');
-  $('chatName').textContent = chatTitle(c);
-  paintChatAvatar($('chatAvatar'), c);
+  paintChatHead(c);
   $('messages').replaceChildren();
   mediaCache.clear();
   renderedIds.clear();
@@ -1158,8 +1188,7 @@ function renderChatState(c) {
   $('sendForm').hidden = !c.accepted || !!blocked;
   if ($('sendForm').hidden) { closeAttachMenu(); closeMentions(); closeEmojiPanel(); }
   // Le nom du groupe peut changer pendant qu'on discute
-  $('chatName').textContent = chatTitle(c);
-  paintChatAvatar($('chatAvatar'), c);
+  paintChatHead(c);
   $('removeBtn').hidden = true; // (dans le menu ⋮ maintenant)
   const canCall = c.accepted && !blocked && !!window.RTCPeerConnection;
   $('callBtn').hidden = !canCall;
@@ -1427,12 +1456,15 @@ function renderMessages(msgs, { older = false } = {}) {
     if (!renderedIds.has(m.id)) { b.classList.add('new'); renderedIds.add(m.id); }
     b.dataset.id = m.id;
     b.dataset.at = String(at.getTime());
+    // Le style de bulle acheté dans la boutique
+    const skin = wornOf(m.from).bulle;
+    if (skin && !m.deleted && !jumbo && !m.sticker) b.dataset.bulle = skin;
     // Dans un groupe : le pseudo au-dessus du premier message de chaque personne
     if (group && !mine && m.from !== lastFrom) {
       const who = document.createElement('div');
       who.className = 'sender';
-      who.textContent = userName(m.from);
-      who.style.color = colorFor(who.textContent);
+      paintName(who, userName(m.from), wornOf(m.from));
+      who.style.color = colorFor(userName(m.from));
       b.append(who);
     }
     lastFrom = m.from;
@@ -2868,6 +2900,7 @@ $('avatarRemove').addEventListener('click', async () => {
 // ---------- Groupes : discuter à plusieurs ----------
 const groupDialog = $('groupDialog');
 const GROUP_MAX = 20;
+const ICON_COIN = '<svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg>';
 const ICON_USERS = '<svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.9M16 3.1a4 4 0 0 1 0 7.8"/></svg>';
 
 function friendChats() { return chats.filter((c) => c.accepted && !isGroup(c)); }
@@ -2977,7 +3010,8 @@ function openGroupInfo(chatId) {
     const li = mk('li', 'member');
     const av = mk('span', 'avatar'); paintAvatar(av, userName(uid), uid);
     if (uid !== me.uid && isOnline(uid)) av.classList.add('online');
-    const info = mk('div', 'info', uid === me.uid ? `${me.username} (toi)` : userName(uid));
+    const info = mk('div', 'info');
+    paintName(info, uid === me.uid ? `${me.username} (toi)` : userName(uid), wornOf(uid));
     li.append(av, info);
     if (uid === c.createdBy) li.append(mk('span', 'tag', 'a créé le groupe'));
     members.append(li);
@@ -5754,7 +5788,9 @@ function openProfile(uid) {
   paintAvatar(av, name, uid);
   if (isOnline(uid)) av.classList.add('online');
   const who = mk('div', 'profile-who');
-  who.append(mk('strong', '', nicks[uid] || name));
+  const title = mk('strong');
+  paintName(title, nicks[uid] || name, wornOf(uid));
+  who.append(title);
   if (nicks[uid]) who.append(mk('small', '', `@${name}`));
   const st = peopleStatus.get(uid);
   if (st) who.append(mk('span', 'mood', st));
@@ -5952,6 +5988,130 @@ function refreshScheduleDialog() {
     scheduleList.append(row);
   }
 }
+
+// ---------- Points et boutique ----------
+// Les règles et les articles sont dans boutique.js. C'est le serveur qui compte les points et qui vend.
+const shopDialog = $('shopDialog');
+let shopKind = KINDS[0].id; // l'onglet ouvert
+let shopPick = null;        // l'article qu'on essaie
+
+function pointsLabel(n) { return `${n.toLocaleString('fr-FR')} point${n > 1 ? 's' : ''}`; }
+function paintPoints() {
+  $('shopPoints').textContent = pointsLabel(shop.points);
+  $('shopBalance').textContent = pointsLabel(shop.points);
+}
+$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Les points ne s’achètent pas avec de l’argent.`;
+// Je viens de gagner des points avec un message
+function onPoints({ points, gain, chatId }) {
+  shop.points = points;
+  paintPoints();
+  if (shopDialog.open) paintShop();
+  if (chatId !== openChatId) return;
+  const up = mk('span', 'gain', `+${gain}`);
+  $('sendForm').append(up);
+  setTimeout(() => up.remove(), 1200);
+}
+// Un achat, ou j'ai changé ce que je porte (sur cet appareil ou un autre)
+function onShop(s) {
+  shop = s;
+  paintPoints();
+  paintAvatar($('meAvatar'), me.username, me.uid);
+  paintName($('meName'), me.username, { pseudo: shop.worn.pseudo }); // sans le badge : il prendrait la place du pseudo
+  if (shopDialog.open) paintShop();
+  repaintMessagesOf(me.uid);
+}
+// Les messages déjà affichés de quelqu'un prennent son nouveau style
+function repaintMessagesOf(uid) {
+  if (!currentMsgs.some((m) => m.from === uid)) return;
+  renderMessages(currentMsgs, { older: true });
+  keepBottom();
+}
+
+function openShop() {
+  shopPick = null;
+  paintShop();
+  shopDialog.showModal();
+  $('shopGrid').scrollTop = 0;
+}
+function paintShop() {
+  $('shopTabs').replaceChildren(...KINDS.map((k) => {
+    const b = mk('button', '', k.name);
+    b.type = 'button';
+    b.setAttribute('aria-pressed', String(k.id === shopKind));
+    b.onclick = () => {
+      shopKind = k.id;
+      shopPick = null;
+      paintShop();
+      $('shopGrid').scrollTop = 0;
+      $('shopTabs').querySelector('[aria-pressed="true"]').focus();
+    };
+    return b;
+  }));
+  $('shopGrid').dataset.kind = shopKind;
+  $('shopGrid').replaceChildren(...ITEMS.filter((it) => it.kind === shopKind).map(shopTile));
+  paintStage();
+}
+// Un article : son dessin, son nom, et son prix (ou « À toi », « Porté »)
+function shopTile(it) {
+  const b = mk('button', 'shop-item');
+  b.type = 'button';
+  b.dataset.item = it.id;
+  const worn = { [it.kind]: it.id };
+  const look = mk('span', 'shop-look');
+  if (it.kind === 'cadre') { const av = mk('span', 'avatar'); paintAvatar(av, me.username, me.uid, worn); look.append(av); }
+  if (it.kind === 'pseudo') { const n = mk('strong'); paintName(n, me.username, worn); look.append(n); }
+  if (it.kind === 'bulle') { const bub = mk('span', 'bubble', 'Salut !'); bub.dataset.bulle = it.id; look.append(bub); }
+  if (it.kind === 'badge') look.append(mk('span', 'shop-emoji', it.emoji));
+  const state = mk('span', 'shop-price');
+  if (shop.worn[it.kind] === it.id) { state.textContent = 'Porté'; state.classList.add('on'); }
+  else if (shop.owned.includes(it.id)) { state.textContent = 'À toi'; state.classList.add('mine'); }
+  else {
+    state.innerHTML = ICON_COIN;
+    state.append(it.price.toLocaleString('fr-FR'));
+    if (it.price > shop.points) state.classList.add('short');
+  }
+  b.append(look, mk('span', 'shop-label', it.name), state);
+  b.onclick = () => { shopPick = it.id; paintStage(); };
+  return b;
+}
+// En haut : moi, avec l'article que j'essaie, et le bouton pour l'acheter ou le porter
+function paintStage(msg = '') {
+  const it = itemById(shopPick);
+  const worn = it ? { ...shop.worn, [it.kind]: it.id } : shop.worn;
+  paintAvatar($('shopAvatar'), me.username, me.uid, worn);
+  paintName($('shopName'), me.username, worn);
+  $('shopBubble').dataset.bulle = worn.bulle || '';
+  for (const b of $('shopGrid').children) b.setAttribute('aria-pressed', String(b.dataset.item === shopPick));
+  const act = $('shopAct');
+  act.hidden = !it;
+  act.disabled = false;
+  if (!it) { $('shopMsg').textContent = msg || 'Touche un article pour l’essayer.'; return; }
+  const owned = shop.owned.includes(it.id);
+  const missing = it.price - shop.points;
+  $('shopMsg').textContent = msg || (owned ? `${it.name} est à toi.` : missing > 0 ? `Il te manque ${pointsLabel(missing)}.` : `${it.name} : ${pointsLabel(it.price)}.`);
+  act.textContent = !owned ? 'Acheter' : shop.worn[it.kind] === it.id ? 'Enlever' : 'Porter';
+  if (!owned && missing > 0) act.disabled = true;
+}
+$('shopAct').addEventListener('click', async () => {
+  const it = itemById(shopPick);
+  if (!it) return;
+  const owned = shop.owned.includes(it.id);
+  const on = shop.worn[it.kind] !== it.id;
+  $('shopAct').disabled = true;
+  try {
+    // Le serveur répond avec mes nouveaux points et achats : onShop() a déjà tout remis à jour
+    if (owned) await api.call('wear', { item: it.id, on });
+    else await api.call('buy', { item: it.id });
+    if (!on) shopPick = null;
+    paintStage(!owned ? `${it.name} est à toi ! Tes amis le voient déjà.` : on ? `Tu portes ${it.name}.` : `${it.name} est rangé, il reste à toi.`);
+  } catch (err) {
+    console.error(err);
+    paintStage(friendlyError(err));
+  }
+});
+$('shopBtn').addEventListener('click', openShop);
+$('shopClose').addEventListener('click', () => shopDialog.close());
+shopDialog.addEventListener('click', (e) => { if (e.target === shopDialog) shopDialog.close(); });
 
 // ---------- Raccourcis clavier (ordinateur) ----------
 function moveChat(step) {

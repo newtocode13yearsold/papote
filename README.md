@@ -64,6 +64,12 @@ Et aussi :
   effacer la preuve pour de bon (sans la voir) quand ils ont répondu.
 - **Sécurité** : `public/_headers` ajoute les en-têtes de sécurité (CSP, anti-iframe…) à toutes les pages,
   et un cookie ne marche plus du tout après une déconnexion, un nouveau mot de passe ou un bannissement.
+- **Points et boutique 🛍️** : on gagne 1 point tous les 3 messages envoyés, et un bonus de 10 points tous les
+  50 messages envoyés à un même ami. Pas de maximum par jour.
+  Avec ses points, on achète un cadre de photo, une couleur de pseudo, un style de bulle ou un badge, que tous ses amis voient.
+  Un article acheté reste à soi : on peut le porter ou l'enlever quand on veut. Les points ne s'achètent pas avec de l'argent.
+  L'admin voit les points de chacun, et combien il en a dépensé, dans le tableau de bord admin → *Comptes*.
+  Les règles, les articles et les prix sont dans `public/boutique.js` ; leurs dessins, à la fin de `public/style.css`.
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
   ↑ pour modifier ton dernier message.
 
@@ -110,6 +116,7 @@ Tout tourne sur **Cloudflare** (Workers + Durable Objects), sans Firebase.
     (WebSocket `/api/ws`) : messages, amis, groupes, réactions, « vu », qui est en ligne.
     Si le réseau coupe, l'appli se reconnecte toute seule et les messages en attente partent dès que ça revient.
   - `safety.js` : repère les messages dangereux, sur l'appareil seulement.
+  - `boutique.js` : les points et les articles de la boutique (le serveur y lit aussi les prix).
   - `sw.js` + `manifest.webmanifest` + `icons/` : notifications et **installer Papote comme une application**.
 - **src/index.js** : le serveur.
   - Le Worker vérifie le cookie, puis passe la main aux Durable Objects.

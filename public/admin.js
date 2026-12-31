@@ -336,6 +336,7 @@ function renderHome() {
     ['☀️', s.activeToday, 'actifs', 'dans les dernières 24 h'],
     ['💬', s.messagesToday, 'messages', 'dans les dernières 24 h · voir les stats', () => show('stats')],
     ['👪', s.groups, 'groupes', '', () => { $('groupSearch').value = ''; show('groups'); }],
+    ['🛍️', nf(s.spent), 'points dépensés', `par tout le monde · ${nf(s.points)} pas encore dépensés`, () => { filter = 'all'; show('users'); }],
     ['🚩', s.reports, 'à traiter', `${s.reportsDone} déjà traités`, () => show('reports'), s.reports ? 'hot' : ''],
     ['✉️', s.contacts, 'messages reçus', 'sans réponse', () => show('contacts'), s.contacts ? 'hot' : ''],
     ['⛔', s.banned, 'bannis', '', () => { filter = 'banned'; show('users'); }],
@@ -366,7 +367,7 @@ function renderUsers() {
   });
   const table = $('userTable');
   const head = mk('div', 'adm-row adm-row-head');
-  for (const t of ['Pseudo', 'Inscrit', 'Vu', 'Signalé', '']) head.append(mk('span', '', t));
+  for (const t of ['Pseudo', 'Inscrit', 'Vu', 'Points', 'Dépensés', 'Signalé', '']) head.append(mk('span', '', t));
   if (!list.length) {
     table.replaceChildren(head, mk('p', 'adm-empty', q ? `Personne ne s’appelle « ${q} ».` : 'Aucun compte ici.'));
     return;
@@ -397,6 +398,8 @@ function renderUsers() {
       who,
       Object.assign(mk('span', 'adm-cell', day(u.createdAt)), { title: 'Inscrit' }),
       Object.assign(mk('span', 'adm-cell' + (u.online ? ' ok' : ''), u.online ? '● en ligne' : ago(u.lastSeen)), { title: 'Vu' }),
+      Object.assign(mk('span', 'adm-cell num', nf(u.points)), { title: 'Points' }),
+      Object.assign(mk('span', 'adm-cell num', nf(u.spent)), { title: 'Dépensés' }),
       Object.assign(mk('span', 'adm-cell' + (u.reported ? ' warn' : ' none'), u.reported ? plural(u.reported, 'fois', 'fois') : '—'), { title: 'Signalé' }),
       quick,
     );
