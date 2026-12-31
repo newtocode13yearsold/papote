@@ -146,6 +146,12 @@
         <b class="admin-bar-count" id="adminBarCount" hidden></b>
         <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </a>
+      <!-- Seulement pour l'admin et les pseudos du secret PRO_PSEUDOS -->
+      <a class="admin-bar pro-bar" id="proBtn" href="/pro/" hidden>
+        <svg viewBox="0 0 24 24"><path d="M3 7V5h6l2 2h10v13H3z"/><path d="M7 11h10M7 15h6"/></svg>
+        <span>Papote Pro</span>
+        <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </a>
       <form id="addForm" class="add-friend">
         <input type="text" name="username" placeholder="🔍 Pseudo exact de ton ami" maxlength="20" autocomplete="off" aria-label="Pseudo exact de ton ami" enterkeyhint="search">
         <button class="btn primary small" type="submit">Ajouter</button>
@@ -419,13 +425,6 @@
         </button>
       </div>
       <p class="settings-note" id="notifNote"></p>
-
-      <!-- Seulement pour ceux qui ont un compte Papote Pro -->
-      <div id="proBox" hidden>
-        <h3>Papote Pro</h3>
-        <a class="btn ghost small pro-open" id="proLink" href="/pro/">Aller sur Papote Pro</a>
-        <label class="pick-row"><span class="pick-name">Me le proposer quand j’ouvre Papote</span><input type="checkbox" id="proAsk"></label>
-      </div>
 
       <h3>Application</h3>
       <button class="btn ghost small keys-btn" type="button" id="keysFromSettings">Raccourcis clavier (touche ?)</button>

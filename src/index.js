@@ -395,6 +395,12 @@ export class Papote extends DurableObject {
     const u = this.one('SELECT email FROM users WHERE uid = ?', uid);
     return !!u && this.adminEmails().includes(u.email);
   }
+  // Le bouton « Papote Pro » dans Papote : seulement pour l'admin et les pseudos du secret PRO_PSEUDOS
+  seesPro(uid) {
+    if (this.isAdmin(uid)) return true;
+    const names = String(this.env.PRO_PSEUDOS || '').split(',').map((n) => n.trim().replace(/^@/, '').toLowerCase()).filter(Boolean);
+    return names.includes(this.one('SELECT username_lower FROM users WHERE uid = ?', uid)?.username_lower);
+  }
   // La session existe encore (pas déconnecté, pas de nouveau mot de passe) et le compte n'est pas banni
   sessionOk(uid, sid) {
     return !!this.one(
@@ -1549,6 +1555,7 @@ export class Papote extends DurableObject {
     return {
       now: Date.now(),
       me: { uid: u.uid, username: u.username, prefs, avatar: u.avatar || null, status: u.status || '' },
+      pro: this.seesPro(uid), // montrer le bouton « Papote Pro »
       pins: this.pinsOf(uid),
       muted: this.mutedOf(uid),
       blocks: this.blocksOf(uid),

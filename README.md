@@ -96,8 +96,8 @@ avec Papote déjà installé, il refusait d'installer Papote Pro. `relais-pro/` 
 chaque demande au serveur de Papote (mêmes comptes, mêmes données). On s'y connecte une fois, avec le même email et le même
 mot de passe. L'ancienne adresse `/pro/` renvoie vers la nouvelle, et une nouvelle version de Papote suffit pour les deux.
 
-**Depuis Papote** : ceux qui ont rempli leur profil pro voient une petite fenêtre « Aller sur Papote Pro ? » quand ils arrivent
-sur Papote (pas quand ils rechargent la page). On peut la couper dans Personnaliser. Les autres ne voient rien.
+**Depuis Papote** : l'admin voit un bouton « Papote Pro » en haut de sa liste de discussions. Pour le montrer à d'autres,
+mets leurs pseudos (séparés par des virgules) dans un secret : `npx wrangler secret put PRO_PSEUDOS`. Les autres ne voient rien.
 
 ## Comment ça marche
 
