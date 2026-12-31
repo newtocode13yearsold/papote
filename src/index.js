@@ -2113,6 +2113,19 @@ const OPS = {
     }
     return { username: u.username, banned: !!banned, list: this.bannedList() };
   },
+  // L'admin : donner des points de la boutique à quelqu'un, ou à soi-même. La personne est prévenue.
+  adminGivePoints(uid, { other, points }) {
+    must(this.isAdmin(uid));
+    must(Number.isInteger(points) && points >= 1 && points <= POINTS.giftMax, 'invalid');
+    const u = this.one('SELECT uid, username, banned_at FROM users WHERE uid = ?', String(other));
+    must(u, 'not-found');
+    must(!u.banned_at, 'banned');
+    this.sql.exec('UPDATE users SET points = points + ? WHERE uid = ?', points, u.uid);
+    const total = this.pointsOf(u.uid);
+    this.sendTo([u.uid], { t: 'points', points: total, gain: points, chatId: '' }); // '' : pas gagnés dans une conversation
+    if (u.uid !== uid) this.addNotice(u.uid, 'info', `L’admin t’a donné ${points.toLocaleString('fr-FR')} point${points > 1 ? 's' : ''} 🎁 Tu peux les dépenser dans la boutique.`);
+    return { username: u.username, points: total };
+  },
   // L'admin : supprimer un compte pour toujours (on ne peut pas revenir en arrière)
   async adminDelete(uid, { other, username, reason, note }) {
     must(this.isAdmin(uid));

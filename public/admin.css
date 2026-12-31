@@ -118,7 +118,7 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
 
 .adm-table { background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
 .adm-row {
-  display: grid; grid-template-columns: minmax(180px, 2.2fr) 1fr 1fr .6fr .75fr .7fr 134px; align-items: center; gap: 12px;
+  display: grid; grid-template-columns: minmax(180px, 2.2fr) 1fr 1fr .95fr .75fr .7fr 134px; align-items: center; gap: 12px;
   padding: 12px 16px; border-top: 1px solid var(--line);
 }
 .adm-row:hover:not(.adm-row-head) { background: var(--panel-2); }
@@ -130,7 +130,7 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
 .adm-who-line strong { overflow: hidden; text-overflow: ellipsis; }
 .adm-who small { font-size: 12.5px; }
 .adm-cell { font-size: 14px; color: var(--muted); }
-.adm-cell.num { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.adm-cell.num { white-space: nowrap; color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
 .adm-cell.ok { color: var(--ok); font-weight: 600; }
 .adm-cell.warn { color: var(--warn); font-weight: 700; }
 .adm-quick { display: flex; align-items: center; gap: 6px; justify-content: flex-end; }
@@ -364,3 +364,12 @@ button.adm-stat:hover { transform: translateY(-2px); border-color: color-mix(in 
 .adm-contact-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
 .adm-urgent p { margin: 0 0 8px; }
 .adm-urgent a { color: inherit; }
+
+/* Donner des points de la boutique */
+.adm-plus { margin-left: 6px; width: 26px; height: 26px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--accent-text); font-weight: 700; font-size: 16px; line-height: 1; vertical-align: middle; }
+.adm-plus:hover { background: var(--accent-soft); }
+.adm-give { display: grid; gap: 10px; margin-top: 4px; }
+.adm-give .adm-dlg-field { color: var(--text); }
+.adm-give input { font-variant-numeric: tabular-nums; }
+.adm-give input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px var(--accent-soft); }
+.adm-give-quick { display: flex; flex-wrap: wrap; gap: 6px; }

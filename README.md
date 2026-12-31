@@ -69,6 +69,7 @@ Et aussi :
   Avec ses points, on achète un cadre de photo, une couleur de pseudo, un style de bulle ou un badge, que tous ses amis voient.
   Un article acheté reste à soi : on peut le porter ou l'enlever quand on veut. Les points ne s'achètent pas avec de l'argent.
   L'admin voit les points de chacun, et combien il en a dépensé, dans le tableau de bord admin → *Comptes*.
+  Il peut aussi donner des points à qui il veut (bouton « + » à côté des points) : la personne est prévenue.
   Trois onglets : *Boutique*, *Saison* (objets collector de Noël et du Nouvel An, en vente jusqu'au 31 janvier 2027 ;
   ceux qui les ont les gardent) et *Mes objets* (tout ce qu'on a acheté, pour le porter ou l'enlever).
   Le **Pass Boutique** coûte 10 000 points : après, tout est gratuit, même les objets de saison dont la vente est finie.

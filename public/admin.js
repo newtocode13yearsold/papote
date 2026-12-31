@@ -2,6 +2,7 @@
 // Il utilise la même connexion que Papote (api.js). Le serveur vérifie à chaque action
 // que c'est bien l'admin : cette page ne donne aucun pouvoir à quelqu'un d'autre.
 import { api } from './api.js';
+import { POINTS } from './boutique.js';
 
 const $ = (id) => document.getElementById(id);
 function mk(tag, cls = '', text = '') {
@@ -35,6 +36,7 @@ URGENT_HELP.enfant = URGENT_HELP['auto-enfant'];
 const ERRORS = {
   refused: 'Impossible : on ne peut pas faire ça à soi-même ni à un admin.',
   'not-found': 'Ça n’existe plus (compte, message ou membre du groupe).',
+  banned: 'Ce compte est banni. Débannis-le d’abord.',
   network: 'Pas de connexion. Réessaie.',
   'too-many': 'Trop d’essais. Attends un peu.',
 };
@@ -176,6 +178,45 @@ async function wipe(u) {
   } catch (err) { toast(errText(err), 'bad'); }
 }
 
+// Donner des points de la boutique, à n'importe qui (moi compris)
+async function givePoints(u) {
+  const box = mk('div', 'adm-give');
+  const field = mk('label', 'adm-dlg-field');
+  const input = mk('input'); input.type = 'text'; input.inputMode = 'numeric'; input.autocomplete = 'off'; input.placeholder = '500';
+  field.append(mk('span', '', 'Combien de points ?'), input);
+  const quick = mk('div', 'adm-give-quick');
+  const after = mk('p', 'adm-muted'); after.setAttribute('role', 'status');
+  const read = () => { const t = input.value.replace(/\s/g, ''); return /^\d{1,9}$/.test(t) ? Number(t) : 0; }; // « 1 000 » marche aussi
+  const paint = () => {
+    const n = read();
+    const ok = n >= 1 && n <= POINTS.giftMax;
+    $('dlgOk').disabled = !ok;
+    $('dlgOk').textContent = ok ? `Donner ${pl(n, 'point', 'points')}` : 'Donner';
+    after.textContent = ok ? `${u.username} aura ${pl(u.points + n, 'point', 'points')}.`
+      : input.value.trim() ? `Écris un nombre entre 1 et ${nf(POINTS.giftMax)}.` : `${u.username} a ${pl(u.points, 'point', 'points')} en ce moment.`;
+  };
+  for (const n of [100, 500, 1000, 10000]) {
+    const b = mk('button', 'btn ghost tiny', nf(n)); b.type = 'button';
+    b.onclick = () => { input.value = nf(n); paint(); };
+    quick.append(b);
+  }
+  input.oninput = paint;
+  box.append(field, quick, after);
+  const answer = ask({
+    icon: '🎁', title: `Donner des points à ${u.username}`, ok: 'Donner',
+    text: [u.me ? 'Ils arrivent tout de suite dans ta boutique.' : `${u.username} les reçoit tout de suite, avec un message de l’équipe de Papote.`, box],
+  });
+  paint();
+  input.focus();
+  if (!await answer) return;
+  const n = read();
+  try {
+    const r = await api.call('adminGivePoints', { other: u.uid, points: n });
+    toast(`🎁 ${pl(n, 'point donné', 'points donnés')} à ${r.username}.`, 'ok');
+    await refresh();
+  } catch (err) { toast(errText(err), 'bad'); }
+}
+
 async function resetLink(u) {
   try {
     const r = await api.call('adminResetLink', { username: u.username });
@@ -267,6 +308,7 @@ function openMenu(btn, u) {
     b.onclick = () => { closeMenu(); fn(); };
     menu.append(b);
   };
+  if (!u.banned) item('🎁  Donner des points', () => givePoints(u));
   item('👪  Voir ses groupes', () => { $('groupSearch').value = u.username; show('groups'); });
   item('🔑  Lien nouveau mot de passe', () => resetLink(u));
   if (!u.admin && !u.me) {
@@ -394,11 +436,19 @@ function renderUsers() {
       quick.append(b);
     }
     quick.append(more);
+    // Ses points, avec un « + » pour lui en donner
+    const points = Object.assign(mk('span', 'adm-cell num', nf(u.points)), { title: 'Points' });
+    if (!u.banned) {
+      const plus = mk('button', 'adm-plus', '+'); plus.type = 'button'; plus.title = 'Donner des points';
+      plus.setAttribute('aria-label', `Donner des points à ${u.username}`);
+      plus.onclick = () => givePoints(u);
+      points.append(plus);
+    }
     row.append(
       who,
       Object.assign(mk('span', 'adm-cell', day(u.createdAt)), { title: 'Inscrit' }),
       Object.assign(mk('span', 'adm-cell' + (u.online ? ' ok' : ''), u.online ? '● en ligne' : ago(u.lastSeen)), { title: 'Vu' }),
-      Object.assign(mk('span', 'adm-cell num', nf(u.points)), { title: 'Points' }),
+      points,
       Object.assign(mk('span', 'adm-cell num', nf(u.spent)), { title: 'Dépensés' }),
       Object.assign(mk('span', 'adm-cell' + (u.reported ? ' warn' : ' none'), u.reported ? plural(u.reported, 'fois', 'fois') : '—'), { title: 'Signalé' }),
       quick,

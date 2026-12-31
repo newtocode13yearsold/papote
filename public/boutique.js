@@ -7,6 +7,7 @@ export const POINTS = {
   every: 3,        // 1 point tous les 3 messages envoyés (toutes les conversations ensemble)
   bonusEvery: 50,  // et tous les 50 messages envoyés à un même ami...
   bonus: 10,       // ... on gagne ce bonus
+  giftMax: 100000, // l'admin peut donner jusqu'à ce nombre de points en une fois
 };
 
 // On porte un seul article de chaque sorte à la fois
