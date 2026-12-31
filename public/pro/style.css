@@ -405,7 +405,12 @@ pre code { background: none; padding: 0; }
 .openq > div:empty { display: none; }
 .anslist { display: grid; }
 .ans { display: flex; align-items: flex-start; gap: 9px; padding: 7px 0; border-top: 1px solid var(--trait); }
-.ans .grow { min-width: 0; }
+.ans .grow { display: grid; grid-template-columns: minmax(0, 1fr); gap: 3px; min-width: 0; }
+.ansline { display: flex; align-items: flex-start; gap: 8px; }
+.ansline .tx { flex: 1; min-width: 0; }
+.ansline .ib { margin-block: -6px; }
+@media (hover: none), (max-width: 760px) { .ansline { align-items: center; } .ansline .ib { margin-block: 0; } }
+.ans .ansform { margin-left: -29px; } /* sous la photo : sinon les trois boutons débordent dans le fil et sur téléphone */
 .ans b { font-size: 13px; font-weight: 600; color: var(--gris); }
 .ans .av { margin-top: 2px; }
 .ans.mine { padding: 8px 10px; border: 1px solid var(--main); border-radius: 7px; }
@@ -414,6 +419,8 @@ pre code { background: none; padding: 0; }
 .ansform { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: flex-end; gap: 7px; }
 .ansform textarea { flex: 1 1 150px; width: auto; resize: none; }
 .ansform.redo textarea { flex-basis: 100%; }
+.ansform.redo .row { gap: 5px; }
+.ansform.redo .btn { padding-inline: 9px; }
 .editor { display: grid; gap: 7px; margin: 3px 0; }
 .foot { padding: 0 16px calc(14px + env(safe-area-inset-bottom)); }
 .typing { height: 20px; padding: 0 20px; font-size: 13px; color: var(--gris); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }

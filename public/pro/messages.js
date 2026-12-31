@@ -66,21 +66,25 @@ function filesOf(m) {
 }
 
 // ---------- Un sondage ----------
-// Réponse libre : chacun écrit la sienne sur la carte. Quand une réponse arrive, on ne refait que la liste (fresh),
+// Réponse libre : chacun écrit la sienne (ou les siennes) sur la carte. Quand une réponse arrive, on ne refait que la liste (fresh),
 // pour ne pas couper celui qui est en train d'écrire.
-const SHOWN = 5; // les dernières réponses ; les autres se déplient
-const drafts = new Map(); // sondage → ce que j'ai commencé à écrire
-const redo = new Set(); // les sondages où je change ma réponse
+const SHOWN = 5; // les dernières personnes qui ont répondu ; les autres se déplient
+const EACH = 10; // réponses par personne, comme sur le serveur
+const drafts = new Map(); // sondage ou réponse → ce que j'ai commencé à écrire
+const redo = new Map(); // sondage → la réponse que je suis en train de changer
 const unfolded = new Set();
 function openPoll(m, live, where) {
   const key = `${where} ${m.id}`;
   const list = h('div', { class: 'anslist' });
-  const place = h('div'); // ma réponse, ou de quoi l'écrire
+  const own = h('div', { class: 'ansown' }); // mes réponses
+  const place = h('div'); // de quoi en écrire une
   const foot = h('small');
-  const el = h('div', { class: 'openq', 'data-q': key }, h('strong', null, m.text), list, place, foot);
+  const el = h('div', { class: 'openq', 'data-q': key }, h('strong', null, m.text), m.poll.multi ? h('small', null, 'Plusieurs réponses possibles') : null, list, own, place, foot);
   const writing = document.activeElement?.closest('.openq')?.dataset.q === key;
-  let seen = '', kind = '';
-  const row = (a, tool) => h('div', { class: `ans ${a.uid === S.me.uid ? 'mine' : ''}` }, avatar(a.uid, 'xs'), h('div', { class: 'grow' }, h('b', null, nameOf(a.uid)), h('div', { class: 'tx' }, rich(a.text, { channel: ctx.channel }))), tool);
+  let seen = '', ownSeen = '';
+  // Une personne, et tout ce qu'elle a répondu
+  const row = (uid, lines) => h('div', { class: `ans ${uid === S.me.uid ? 'mine' : ''}` }, avatar(uid, 'xs'), h('div', { class: 'grow' }, h('b', null, nameOf(uid)), lines));
+  const line = (a, tool) => h('div', { class: 'ansline' }, h('div', { class: 'tx' }, rich(a.text, { channel: ctx.channel })), tool);
   const drop = async (a, title, text) => { if (await confirmBox({ title, text, yes: 'Retirer' })) return did('dropAnswer', { msgId: m.id, answerId: a.id }); };
   const tools = (a) => {
     const c = chan(m.channelId);
@@ -90,45 +94,66 @@ function openPoll(m, live, where) {
       (m.uid === S.me.uid || (isBoss() && c?.kind !== 'dm')) && { icon: 'trash', label: 'Retirer', danger: true, run: () => drop(a, 'Retirer cette réponse ?', 'Elle disparaît du sondage pour tout le monde.') },
     ]));
   };
-  function form(mine) {
-    const stop = () => { redo.delete(m.id); drafts.delete(m.id); el.paint(m, true); };
+  // a : la réponse que je change ; sinon, on en écrit une nouvelle
+  function form(a) {
+    const id = a?.id || m.id;
+    let busy = false;
+    const stop = () => { redo.delete(m.id); drafts.delete(id); el.paint(m); };
     const send = async () => {
       const text = ta.value.trim();
-      if (!text || ok.disabled) return;
-      if (text === mine?.text) return stop();
+      if (!text || busy) return;
+      if (text === a?.text) return stop();
+      busy = true;
+      const sent = await did('answerPoll', { msgId: m.id, answerId: a?.id, text });
+      busy = false;
+      if (!sent) return;
+      if (a) return stop();
+      if (ta.value.trim() !== text) return; // il a déjà commencé la suivante
+      drafts.delete(id);
+      ta.value = '';
       ok.disabled = true;
-      if (await did('answerPoll', { msgId: m.id, text })) stop(); else ok.disabled = false;
+      if (ta.isConnected) { grow(ta); ta.focus(); }
     };
-    const ta = h('textarea', { rows: '1', maxlength: '500', placeholder: 'Écris ta réponse', 'aria-label': 'Ta réponse', value: drafts.get(m.id) ?? mine?.text ?? '',
-      oninput: () => { grow(ta); drafts.set(m.id, ta.value); ok.disabled = !ta.value.trim(); },
+    const ta = h('textarea', { rows: '1', maxlength: '500', placeholder: 'Écris ta réponse', 'aria-label': 'Ta réponse', value: drafts.get(id) ?? a?.text ?? '',
+      oninput: () => { grow(ta); drafts.set(id, ta.value); ok.disabled = !ta.value.trim(); },
       onkeydown: (e) => {
-        if (e.key === 'Escape' && mine) { e.preventDefault(); e.stopPropagation(); stop(); }
+        if (e.key === 'Escape' && a) { e.preventDefault(); e.stopPropagation(); stop(); }
         if (e.key === 'Enter' && !e.shiftKey && !e.isComposing && !touch.matches) { e.preventDefault(); send(); }
       } });
     if (ta.value) setTimeout(() => grow(ta));
-    const ok = btn(mine ? 'Enregistrer' : 'Répondre', send, 'main small', { disabled: !ta.value.trim() });
-    return h('div', { class: `ansform ${mine ? 'redo' : ''}` }, ta, h('div', { class: 'row end' }, mine ? [btn('Retirer', async () => { if (await drop(mine, 'Retirer ta réponse ?', 'Tu pourras en écrire une autre.')) stop(); }, 'ghost small'), btn('Annuler', stop, 'ghost small')] : null, ok));
+    const ok = btn(a ? 'Enregistrer' : 'Répondre', send, 'main small', { disabled: !ta.value.trim() });
+    return h('div', { class: `ansform ${a ? 'redo' : ''}` }, ta, h('div', { class: 'row end' }, a ? [btn('Retirer', async () => { if (await drop(a, 'Retirer ta réponse ?', 'Tu pourras en écrire une autre.')) stop(); }, 'ghost small'), btn('Annuler', stop, 'ghost small')] : null, ok));
   }
-  const focus = () => setTimeout(() => { const ta = place.querySelector('textarea'); if (ta) { grow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); place.scrollIntoView({ block: 'nearest' }); } });
+  const focus = () => setTimeout(() => { const ta = el.querySelector('textarea'); if (ta) { grow(ta); ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); ta.parentNode.scrollIntoView({ block: 'nearest' }); } });
   // now : le même sondage, avec les dernières réponses
-  el.paint = (now, force) => {
+  el.paint = (now) => {
     m = now;
     const c = chan(m.channelId);
     const can = live && c && canPost(c);
-    const sig = JSON.stringify([m.poll.answers, can, unfolded.has(m.id), redo.has(m.id)]);
-    if (sig === seen && !force) return;
+    const sig = JSON.stringify([m.poll.answers, can, unfolded.has(m.id), redo.get(m.id)]);
+    if (sig === seen) return;
     seen = sig;
-    const mine = m.poll.answers.find((a) => a.uid === S.me.uid);
-    const others = m.poll.answers.filter((a) => a !== mine);
-    const hidden = unfolded.has(m.id) || others.length <= SHOWN + 1 ? 0 : others.length - SHOWN;
-    fill(list, hidden ? h('button', { type: 'button', class: 'plainbtn moreans', onclick: () => { unfolded.add(m.id); el.paint(m); } }, `Voir les ${hidden} premières réponses`) : null, others.slice(hidden).map((a) => row(a, live ? tools(a) : null)));
-    const want = mine && !(can && redo.has(m.id)) ? `mine ${can} ${mine.text}` : can ? `form ${!!mine}` : '';
-    if (want !== kind || force) {
-      kind = want;
-      fill(place, !want ? null : want.startsWith('form') ? form(mine) : row(mine, can ? iconBtn('edit', 'Modifier ma réponse', () => { redo.add(m.id); el.paint(m); focus(); }) : null));
+    const mine = m.poll.answers.filter((a) => a.uid === S.me.uid);
+    const others = new Map(); // personne → ses réponses ; celle qui a répondu en dernier est en bas
+    for (const a of m.poll.answers) if (a.uid !== S.me.uid) { const l = others.get(a.uid) || []; others.delete(a.uid); others.set(a.uid, [...l, a]); }
+    const edited = can ? mine.find((a) => a.id === redo.get(m.id)) : null; // celle que je change
+    const groups = [...others], fold = unfolded.has(m.id) || groups.length <= SHOWN + 1 ? 0 : groups.length - SHOWN;
+    const hidden = groups.slice(0, fold).flatMap(([, l]) => l).length;
+    fill(list, hidden ? h('button', { type: 'button', class: 'plainbtn moreans', onclick: () => { unfolded.add(m.id); el.paint(m); } }, `Voir les ${hidden} premières réponses`) : null, groups.slice(fold).map(([uid, l]) => row(uid, l.map((a) => line(a, live ? tools(a) : null)))));
+    const ownSig = JSON.stringify([can, edited?.id, mine.map((a) => (a === edited ? a.id : [a.id, a.text]))]);
+    if (ownSig !== ownSeen) {
+      ownSeen = ownSig;
+      fill(own, mine.length ? row(S.me.uid, mine.map((a) => (a === edited ? form(a) : line(a, can ? iconBtn('edit', 'Modifier ma réponse', () => { redo.set(m.id, a.id); el.paint(m); focus(); }) : null)))) : null);
     }
-    const n = m.poll.answers.length;
-    foot.textContent = n ? plural(n, 'réponse') : 'Personne n’a encore répondu';
+    // Le même champ sert pour la première réponse et les suivantes : on peut les enchaîner
+    const want = can && !edited && (!mine.length || (m.poll.multi && mine.length < EACH));
+    if (want !== !!place.firstChild) fill(place, want ? form() : null);
+    if (want) {
+      place.querySelector('textarea').placeholder = mine.length ? 'Écris une autre réponse' : 'Écris ta réponse';
+      place.querySelector('button').textContent = mine.length ? 'Ajouter' : 'Répondre';
+    }
+    const n = m.poll.answers.length, folk = new Set(m.poll.answers.map((a) => a.uid)).size;
+    foot.textContent = !n ? 'Personne n’a encore répondu' : plural(n, 'réponse') + (n > folk && folk > 1 ? ` de ${folk} personnes` : '');
   };
   el.paint(m);
   if (writing) focus();

@@ -459,16 +459,18 @@ export function pollDialog(c, q = '') {
   add(); add(); add();
   const multi = h('input', { type: 'checkbox' });
   let open = false;
-  const choices = h('div', { class: 'form' }, opts, btn('Ajouter une réponse', () => add(true), 'ghost small'), h('label', { class: 'check' }, multi, h('span', null, 'On peut choisir plusieurs réponses')));
+  const choices = h('div', { class: 'form' }, opts, btn('Ajouter une réponse', () => add(true), 'ghost small'));
+  const several = h('span', null, 'On peut choisir plusieurs réponses');
   const free = h('p', { class: 'mute', hidden: true }, 'Chacun écrit sa propre réponse, directement sur le sondage. Tout le monde voit les réponses et qui les a écrites.');
   const kinds = h('div', { class: 'seg', role: 'group', 'aria-label': 'Type de réponses' }, [[false, 'Réponses à choisir'], [true, 'Réponse libre']].map(([v, l]) => h('button', { type: 'button', 'aria-pressed': String(v === open), onclick: (e) => {
     open = v;
     for (const b of kinds.children) b.setAttribute('aria-pressed', String(b === e.currentTarget));
     choices.hidden = open; free.hidden = !open;
+    several.textContent = open ? 'On peut écrire plusieurs réponses' : 'On peut choisir plusieurs réponses';
     ask1.placeholder = open ? 'Quel nom pour le projet ?' : 'On se voit quel jour ?';
   } }, l)));
-  formDialog({ title: 'Nouveau sondage', cls: 'small', save: 'Envoyer le sondage', fields: [field('Question', ask1), kinds, choices, free], onsave: async () => {
-    if (open) { sendMsg(c, { poll: { q: ask1.value.trim(), open, options: [], multi: false } }); return true; }
+  formDialog({ title: 'Nouveau sondage', cls: 'small', save: 'Envoyer le sondage', fields: [field('Question', ask1), kinds, choices, free, h('label', { class: 'check' }, multi, several)], onsave: async () => {
+    if (open) { sendMsg(c, { poll: { q: ask1.value.trim(), open, options: [], multi: multi.checked } }); return true; }
     const options = [...new Set([...opts.children].map((i) => i.value.trim()).filter(Boolean))];
     if (options.length < 2) { toast('Il faut au moins 2 réponses différentes.'); return false; }
     sendMsg(c, { poll: { q: ask1.value.trim(), options, multi: multi.checked } });

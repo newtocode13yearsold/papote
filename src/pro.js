@@ -17,6 +17,7 @@ import {
 const PAGE = 50;                 // messages chargés à la fois
 const TEXT_MAX = 10000;
 const ANSWER_MAX = 500; // une réponse écrite dans un sondage
+const ANSWERS_EACH = 10; // par personne, quand le sondage en accepte plusieurs
 const NOTE_MAX = 60000;
 const FILES_MAX = 10;            // fichiers par message
 const SPACES_MAX = 20;           // espaces par personne
@@ -143,9 +144,18 @@ export class Pro extends DurableObject {
     s.exec(`CREATE INDEX IF NOT EXISTS follows_uid ON follows(uid)`);
     s.exec(`CREATE TABLE IF NOT EXISTS reactions (msg_id TEXT NOT NULL, uid TEXT NOT NULL, emoji TEXT NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (msg_id, uid, emoji))`);
     s.exec(`CREATE TABLE IF NOT EXISTS votes (msg_id TEXT NOT NULL, uid TEXT NOT NULL, opt INTEGER NOT NULL, PRIMARY KEY (msg_id, uid, opt))`);
-    // Sondage à réponse libre : chacun écrit la sienne, une par personne
-    s.exec(`CREATE TABLE IF NOT EXISTS poll_answers (id TEXT PRIMARY KEY, msg_id TEXT NOT NULL, uid TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL, UNIQUE (msg_id, uid))`);
+    // Sondage à réponse libre : ce que chacun a écrit
+    const answersTable = '(id TEXT PRIMARY KEY, msg_id TEXT NOT NULL, uid TEXT NOT NULL, text TEXT NOT NULL, at INTEGER NOT NULL)';
+    s.exec(`CREATE TABLE IF NOT EXISTS poll_answers ${answersTable}`);
+    // La première version n'acceptait qu'une réponse par personne : on recopie dans une table sans cette limite
+    if (this.one(`SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = 'poll_answers' AND sql LIKE '%UNIQUE%'`)) {
+      s.exec('ALTER TABLE poll_answers RENAME TO poll_answers_old');
+      s.exec(`CREATE TABLE poll_answers ${answersTable}`);
+      s.exec('INSERT INTO poll_answers (id, msg_id, uid, text, at) SELECT id, msg_id, uid, text, at FROM poll_answers_old ORDER BY at, rowid');
+      s.exec('DROP TABLE poll_answers_old');
+    }
     s.exec(`CREATE INDEX IF NOT EXISTS poll_answers_uid ON poll_answers(uid)`);
+    s.exec(`CREATE INDEX IF NOT EXISTS poll_answers_msg ON poll_answers(msg_id)`);
     s.exec(`CREATE TABLE IF NOT EXISTS files (
       id TEXT PRIMARY KEY, channel_id TEXT NOT NULL, uid TEXT NOT NULL, msg_id TEXT, name TEXT NOT NULL, type TEXT NOT NULL,
       size INTEGER NOT NULL, w INTEGER, h INTEGER, at INTEGER NOT NULL
@@ -298,7 +308,7 @@ export class Pro extends DurableObject {
     // Aussi ses messages dans les espaces qu'il avait déjà quittés
     for (const r of this.all('SELECT * FROM messages WHERE uid = ? AND deleted = 0', uid)) this.wipe(r);
     for (const f of this.all('SELECT * FROM files WHERE uid = ?', uid)) this.dropFile(f);
-    const answered = this.all('SELECT m.id, m.channel_id FROM poll_answers a JOIN messages m ON m.id = a.msg_id WHERE a.uid = ?', uid);
+    const answered = this.all('SELECT DISTINCT m.id, m.channel_id FROM poll_answers a JOIN messages m ON m.id = a.msg_id WHERE a.uid = ?', uid);
     for (const t of ['push_subs', 'follows', 'reactions', 'votes', 'poll_answers', 'activity', 'saved', 'reminders', 'scheduled', 'channel_members', 'meet_answers']) {
       this.run(`DELETE FROM ${t} WHERE uid = ?`, uid);
     }
@@ -702,7 +712,7 @@ export class Pro extends DurableObject {
     const IN = 'IN (SELECT value FROM json_each(?))';
     const reacts = group(`SELECT msg_id, uid, emoji FROM reactions WHERE msg_id ${IN} ORDER BY at`);
     const votes = group(`SELECT msg_id, uid, opt FROM votes WHERE msg_id ${IN}`);
-    const answers = group(`SELECT id, msg_id, uid, text, at FROM poll_answers WHERE msg_id ${IN} ORDER BY at, id`);
+    const answers = group(`SELECT id, msg_id, uid, text, at FROM poll_answers WHERE msg_id ${IN} ORDER BY at, rowid`);
     const files = group(`SELECT * FROM files WHERE msg_id ${IN} ORDER BY at`);
     const repliers = group(`SELECT parent_id AS msg_id, uid, MAX(seq) AS s FROM messages WHERE parent_id ${IN} AND deleted = 0 GROUP BY parent_id, uid ORDER BY s`);
     return rows.map((r) => {
@@ -775,7 +785,7 @@ export class Pro extends DurableObject {
       const options = open ? [] : (Array.isArray(poll.options) ? poll.options : []).map((o) => line(o, 100)).filter(Boolean).slice(0, 10);
       text = line(poll.q, 300);
       must(text && (open || options.length >= 2), 'invalid');
-      data = JSON.stringify(open ? { open, options, multi: false } : { options, multi: !!poll.multi });
+      data = JSON.stringify({ ...(open ? { open } : {}), options, multi: !!poll.multi });
     }
     if (meet) data = JSON.stringify({ id: meet.id });
     must(text || attached.length, 'empty');
@@ -827,12 +837,18 @@ export class Pro extends DurableObject {
     });
     return out;
   }
+  // « Activité » de celui qui pose la question : une ligne par personne, avec sa dernière réponse
+  syncAnswer(r, uid) {
+    const last = this.one('SELECT text FROM poll_answers WHERE msg_id = ? AND uid = ? ORDER BY at DESC, rowid DESC LIMIT 1', r.id, uid);
+    if (last) this.run(`UPDATE activity SET text = ? WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, cut(last.text, 200), r.id, uid);
+    else this.run(`DELETE FROM activity WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, r.id, uid);
+  }
   // Retirer une réponse écrite dans un sondage
   wipeAnswer(a) {
     this.run('DELETE FROM poll_answers WHERE id = ?', a.id);
     const r = this.one('SELECT * FROM messages WHERE id = ?', a.msg_id);
     if (!r) return;
-    this.run(`DELETE FROM activity WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, r.id, a.uid);
+    this.syncAnswer(r, a.uid);
     this.sendUpdate(r);
     const c = this.one('SELECT space_id FROM channels WHERE id = ?', r.channel_id);
     if (c) this.sendActivity(r.uid, c.space_id);
@@ -1421,20 +1437,26 @@ const OPS = {
     if (!had) this.run('INSERT INTO votes (msg_id, uid, opt) VALUES (?, ?, ?)', r.id, uid, opt);
     this.sendUpdate(r);
   },
-  // Sondage à réponse libre : écrire ma réponse, ou la changer
-  answerPoll(uid, { msgId, text }) {
+  // Sondage à réponse libre : écrire une réponse, ou changer la mienne (answerId).
+  // Sans « plusieurs réponses », en écrire une autre remplace la première.
+  answerPoll(uid, { msgId, answerId, text }) {
     const { r, c } = this.msg(uid, msgId, true);
-    must(r.kind === 'poll' && JSON.parse(r.data).open, 'invalid');
+    const d = r.kind === 'poll' ? JSON.parse(r.data) : {};
+    must(d.open, 'invalid');
     must(!c.archived_at, 'archived');
     text = typeof text === 'string' ? text.trim().replace(/\n{3,}/g, '\n\n') : '';
     must(text, 'empty');
     must(text.length <= ANSWER_MAX, 'too-long');
     must(this.hit(`send:${uid}`, 90, MIN), 'too-many');
-    const had = this.one('SELECT id FROM poll_answers WHERE msg_id = ? AND uid = ?', r.id, uid);
+    const mine = this.all('SELECT id FROM poll_answers WHERE msg_id = ? AND uid = ?', r.id, uid);
+    const had = answerId != null ? mine.find((a) => a.id === String(answerId)) : d.multi ? null : mine[0];
+    must(answerId == null || had, 'not-found');
     if (had) {
       this.run('UPDATE poll_answers SET text = ? WHERE id = ?', text, had.id);
-      this.run(`UPDATE activity SET text = ? WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, cut(text, 200), r.id, uid);
+      this.syncAnswer(r, uid);
     } else {
+      must(mine.length < ANSWERS_EACH, 'too-many');
+      this.run(`DELETE FROM activity WHERE msg_id = ? AND actor = ? AND kind = 'answer'`, r.id, uid);
       this.run('INSERT INTO poll_answers (id, msg_id, uid, text, at) VALUES (?, ?, ?, ?, ?)', randomId(20), r.id, uid, text, Date.now());
       if (r.uid !== uid && this.chanUids(c.id).includes(r.uid)) this.addActivity(r.uid, { spaceId: c.space_id, kind: 'answer', actor: uid, channelId: c.id, msgId: r.id, text });
     }
