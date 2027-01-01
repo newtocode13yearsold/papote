@@ -10,8 +10,9 @@ const GRAVITY = 420;     // px par seconde²
 
 let closeCurrent = null; // une seule animation à la fois
 
-// year : « 2027 » ; name : le pseudo ; from : { x, y } d'où part la fusée
-export function playParty({ year, name, from }) {
+// year : « 2027 » (ou un autre nombre : le jackpot de la roue) ; name : le pseudo ; from : { x, y } d'où part la fusée
+// text : la phrase en dessous ; into : la fenêtre ouverte, s'il y en a une (sinon l'animation serait cachée derrière)
+export function playParty({ year, name, from, text = `Bonne année, ${name} !`, into = document.body }) {
   closeCurrent?.();
   const accent = getComputedStyle(document.documentElement).getPropertyValue('--accent').trim() || '#6d4aff';
   const GOLD = ['#ffd36b', '#ffc23d', '#ffb21f', '#ffe39a', '#fff1c9'];
@@ -23,9 +24,9 @@ export function playParty({ year, name, from }) {
   const canvas = document.createElement('canvas');
   const words = document.createElement('p');
   words.className = 'party-words';
-  words.textContent = `Bonne année, ${name} !`;
+  words.textContent = text;
   sky.append(canvas, words);
-  document.body.append(sky);
+  into.append(sky);
 
   const W = innerWidth;
   const H = innerHeight;

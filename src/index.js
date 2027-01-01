@@ -14,12 +14,13 @@ import {
 } from './outils.js';
 import { proRoute } from './pro.js';
 import { spamKind } from './spam.js';
-import { POINTS, INVITE, SPAM, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
+import { POINTS, INVITE, WHEEL, SPAM, KINDS, PASS, ITEMS, itemById, priceFor, onSale, prizeAt } from '../public/boutique.js';
 import { TEAM, wishText, welcomeText, invitedText, partyTag } from '../public/equipe.js';
 export { Pro } from './pro.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const dice = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n; // un nombre au hasard, de 0 à n - 1
 const INVITE_RE = /^[A-Za-z0-9]{12}$/;    // le code d'un lien d'invitation (#invite=...)
 const KEY_RE = /^[0-9a-f]{64}$/;          // le mot de passe, déjà "haché" par le navigateur
 const CHAT_RE = /^([A-Za-z0-9]{20}_[A-Za-z0-9]{20}|g_[A-Za-z0-9]{20})$/;
@@ -289,6 +290,12 @@ export class Papote extends DurableObject {
     s.exec(`CREATE TABLE IF NOT EXISTS purchases (
       uid TEXT NOT NULL, item TEXT NOT NULL, price INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uid, item)
     )`);
+    // La roue de la chance : tickets achetés le jour « wheel_day » (jour de Paris), tours gratuits gagnés,
+    // et points dépensés en tickets depuis le début
+    this.addColumn('users', 'wheel_day', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('users', 'wheel_n', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('users', 'wheel_free', 'INTEGER NOT NULL DEFAULT 0');
+    this.addColumn('users', 'wheel_spent', 'INTEGER NOT NULL DEFAULT 0');
     // Mon lien d'invitation, et qui est venu avec le lien de qui.
     // n : messages de l'invité qui comptent ; days : sur combien de jours ; last_day : le dernier de ces jours ;
     // done_at : il a assez discuté ; paid : les points donnés à celui qui l'a invité (0 : maximum du mois déjà atteint)
@@ -564,6 +571,7 @@ export class Papote extends DurableObject {
         par_ami: this.all('SELECT f.username, t.n FROM talk t JOIN users f ON f.uid = t.other WHERE t.uid = ?', uid).map((x) => ({ ami: x.username, messages: x.n })),
       },
       achats_boutique: this.all('SELECT item, price, at FROM purchases WHERE uid = ? ORDER BY at', uid).map((x) => ({ article: x.item, prix: x.price, porte: Object.values(readWorn(u.worn)).includes(x.item), le: D(x.at) })),
+      roue_de_la_chance: { points_depenses_en_tickets: u.wheel_spent, tours_gratuits: u.wheel_free, tickets_le_dernier_jour: u.wheel_n },
       invitations_sur_papote: {
         mon_code: u.invite_code,
         invite_par: this.all('SELECT by_uid, at FROM referrals WHERE uid = ?', uid).map((x) => ({ pseudo: name(x.by_uid), le: D(x.at) }))[0] || null,
@@ -999,7 +1007,14 @@ export class Papote extends DurableObject {
       points: this.pointsOf(uid),
       owned: this.all('SELECT item FROM purchases WHERE uid = ? ORDER BY at', uid).map((r) => r.item),
       worn: readWorn(this.one('SELECT worn FROM users WHERE uid = ?', uid)?.worn),
+      wheel: this.wheelOf(uid),
     };
+  }
+  // La roue : combien de tickets je peux encore acheter aujourd'hui, et mes tours gratuits
+  wheelOf(uid) {
+    const u = this.one('SELECT wheel_day, wheel_n, wheel_free FROM users WHERE uid = ?', uid);
+    const n = u?.wheel_day === dayOf(HOME_TZ, Date.now()) ? u.wheel_n : 0;
+    return { left: Math.max(0, WHEEL.perDay - n), free: u?.wheel_free || 0 };
   }
 
   // ---------- Messages enregistrés (⭐) ----------
@@ -2311,7 +2326,7 @@ const OPS = {
     const admins = this.adminEmails();
     const users = this.all(
       `SELECT u.uid, u.username, u.email, u.created_at, u.last_seen, u.banned_at, u.points,
-       (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.uid = u.uid) AS spent,
+       u.wheel_spent + (SELECT COALESCE(SUM(p.price), 0) FROM purchases p WHERE p.uid = u.uid) AS spent,
        (SELECT COUNT(DISTINCT r.msg_id) FROM reports r WHERE r.author = u.uid AND r.reporter != 'auto') AS reported,
        (SELECT COUNT(*) FROM members m WHERE m.uid = u.uid AND NOT EXISTS (SELECT 1 FROM members t WHERE t.chat_id = m.chat_id AND t.uid = ?)) AS chats
        FROM users u WHERE u.uid != ? ORDER BY u.username_lower`, TEAM.uid, TEAM.uid,
@@ -2319,7 +2334,7 @@ const OPS = {
       uid: u.uid, username: u.username, createdAt: u.created_at, lastSeen: u.last_seen,
       online: !u.banned_at && this.isOnline(u.uid), banned: !!u.banned_at, bannedAt: u.banned_at,
       admin: admins.includes(u.email), me: u.uid === uid, reported: u.reported, chats: u.chats,
-      points: u.points, spent: u.spent, // ce qu'il lui reste, et ce qu'il a dépensé dans la boutique
+      points: u.points, spent: u.spent, // ce qu'il lui reste, et ce qu'il a dépensé dans la boutique et à la roue
     }));
     const count = (sql, ...a) => this.one(sql, ...a)?.n || 0;
     return {
@@ -2849,6 +2864,38 @@ const OPS = {
     const shop = this.shopOf(uid); // le Pass ne se porte pas : mes amis n'ont rien à voir
     this.sendTo([uid], { t: 'shop', shop });
     return shop;
+  },
+  // 🎡 La roue de la chance : où j'en suis (le jour a pu changer depuis l'ouverture de Papote)
+  wheel(uid) { return this.wheelOf(uid); },
+  // Un tour de roue : d'abord mes tours gratuits, sinon un ticket. Le lot est tiré ici, l'appli ne fait que tourner.
+  spin(uid) {
+    const now = Date.now();
+    const { left, free } = this.wheelOf(uid);
+    if (free) this.sql.exec('UPDATE users SET wheel_free = wheel_free - 1 WHERE uid = ?', uid);
+    else {
+      must(left > 0, 'wheel-done');
+      must(this.pointsOf(uid) >= WHEEL.price, 'not-enough-points');
+      this.sql.exec(
+        'UPDATE users SET points = points - ?, wheel_spent = wheel_spent + ?, wheel_day = ?, wheel_n = ? WHERE uid = ?',
+        WHEEL.price, WHEEL.price, dayOf(HOME_TZ, now), WHEEL.perDay - left + 1, uid,
+      );
+    }
+    const prize = prizeAt(dice(1000));
+    let points = prize.points || 0;
+    let item = null;
+    if (prize.kinds) {
+      // Un article en vente que je n'ai pas encore ; avec le Pass, ils sont déjà tous gratuits
+      const pool = this.owns(uid, PASS.id) ? []
+        : ITEMS.filter((it) => prize.kinds.includes(it.kind) && onSale(it, false, now) && !this.owns(uid, it.id));
+      if (pool.length) {
+        item = pool[dice(pool.length)].id;
+        this.sql.exec('INSERT INTO purchases (uid, item, price, at) VALUES (?, ?, 0, ?)', uid, item, now);
+      } else points = prize.instead;
+    }
+    this.sql.exec('UPDATE users SET points = points + ?, wheel_free = wheel_free + ? WHERE uid = ?', points, prize.free || 0, uid);
+    const shop = this.shopOf(uid);
+    this.sendTo([uid], { t: 'shop', shop });
+    return { prize: prize.id, points, item, shop };
   },
   // Porter un article acheté, ou l'enlever (il reste à moi)
   wear(uid, { item, on }) {

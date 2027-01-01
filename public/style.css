@@ -1166,8 +1166,8 @@ input[readonly] { opacity: .75; }
 .coin path { fill: #fff8e1; }
 /* Mes points, en haut de la liste des discussions */
 .shop-bar { width: calc(100% - 32px); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); text-align: left; }
-.invite-bar { margin-top: 8px; }
-.invite-bar b { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+.invite-bar, .wheel-bar { margin-top: 8px; }
+.invite-bar b, .wheel-bar b { color: var(--accent-text); font-variant-numeric: tabular-nums; }
 /* Sur l'écran d'inscription : qui m'invite */
 .invited { margin: 0 0 16px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); line-height: 1.45; }
 .invited strong { color: var(--accent-text); overflow-wrap: anywhere; }
@@ -1191,6 +1191,35 @@ input[readonly] { opacity: .75; }
 }
 :root[data-mode="dark"] .gain { color: #ffd257; }
 @keyframes gain { 0% { transform: translateY(12px); opacity: 0; } 25% { opacity: 1; } 70% { opacity: 1; } 100% { transform: translateY(-14px); opacity: 0; } }
+
+/* La roue de la chance */
+.settings.wheel { width: min(440px, calc(100% - 32px)); max-height: min(820px, calc(100dvh - 32px)); }
+.wheel .settings-head { flex: none; gap: 8px; }
+.wheel-body { overflow: hidden auto; padding: 22px 20px max(20px, env(safe-area-inset-bottom)); }
+.wheel-box { position: relative; width: min(320px, 100%); aspect-ratio: 1; margin: 0 auto; overflow-x: clip; }
+.wheel-disc { display: block; width: 100%; height: 100%; stroke: none; will-change: transform; }
+.wheel-disc text { font-size: 9.5px; font-weight: 700; text-anchor: end; dominant-baseline: central; }
+.slice.soft path { fill: var(--accent-soft); }
+.slice.soft text { fill: var(--accent-text); }
+.slice.strong path { fill: var(--accent); }
+.slice.strong text { fill: var(--on-accent); }
+.slice.gold path { fill: #f7b52b; }
+.slice.gold text { fill: #3d2500; }
+.wheel-disc .rim { fill: none; stroke: #c98a00; stroke-width: 5; }
+.wheel-disc .peg { fill: #fff8e1; }
+.wheel-pin { position: absolute; left: 50%; top: -16px; width: 30px; height: 36px; margin-left: -15px; fill: var(--danger); stroke: var(--panel); stroke-width: 2.5; }
+.wheel-hub { position: absolute; inset: 0; margin: auto; width: 17%; height: 17%; display: grid; place-items: center; border-radius: 50%; background: var(--panel); box-shadow: 0 0 0 4px #c98a00; }
+.wheel-hub .coin { width: 62%; height: 62%; }
+.wheel-box.won .wheel-hub { animation: wheel-won .5s ease-out 2; }
+@keyframes wheel-won { 50% { transform: scale(1.25); } }
+.wheel-msg { display: grid; place-items: center; min-height: 54px; margin: 12px 0 8px; text-align: center; font-size: 18px; font-weight: 700; line-height: 1.35; text-wrap: balance; }
+.wheel-acts { display: flex; gap: 8px; }
+.wheel-acts .primary { flex: 1; font-variant-numeric: tabular-nums; }
+.wheel-left { min-height: 20px; margin: 10px 0 0; text-align: center; color: var(--muted); font-size: 14px; line-height: 1.4; }
+.wheel-body h3 { margin: 22px 0 6px; font-size: 15px; }
+.wheel-odds { list-style: none; margin: 0; padding: 0; columns: 2; column-gap: 24px; font-size: 14px; }
+.wheel-odds li { display: flex; justify-content: space-between; gap: 8px; padding: 5px 0; break-inside: avoid; }
+.wheel-odds b { font-variant-numeric: tabular-nums; white-space: nowrap; }
 
 /* La fenêtre : en haut on se voit avec l'article, en dessous on choisit */
 .settings.shop { width: min(520px, calc(100% - 32px)); max-height: min(760px, calc(100dvh - 32px)); }
@@ -1246,7 +1275,7 @@ input[readonly] { opacity: .75; }
 .shop-price.on { color: var(--accent-text); }
 .shop-rules { flex: none; margin: 0; padding: 12px 20px max(14px, env(safe-area-inset-bottom)); border-top: 1px solid var(--line); color: var(--muted); font-size: 12.5px; line-height: 1.45; }
 @media (max-width: 760px) {
-  .settings.shop { width: 100%; max-height: 94dvh; }
+  .settings.shop, .settings.wheel { width: 100%; max-height: 94dvh; }
   .shop-stage { padding: 16px 20px; gap: 16px; }
 }
 @media (max-height: 620px) {

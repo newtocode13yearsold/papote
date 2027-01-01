@@ -20,6 +20,32 @@ export const INVITE = {
   welcome: 20,   // pour le nouveau, dès son inscription
 };
 
+// La roue de la chance : on achète un ticket avec ses points, et c'est le serveur qui tire le lot au sort.
+// « chance » : sur 1000 (le total doit faire 1000). Les chances sont affichées sous la roue.
+// En moyenne, un ticket rapporte un peu moins de points qu'il n'en coûte : sinon, la roue donnerait des points sans discuter.
+export const WHEEL = {
+  price: 20,  // un ticket
+  perDay: 5,  // tickets qu'on peut acheter par jour (minuit, heure de Paris) ; les tours gratuits ne comptent pas
+  prizes: [
+    { id: 'rien', name: 'Rien', chance: 285 },
+    { id: 'p5', name: '5 points', chance: 150, points: 5 },
+    { id: 'p10', name: '10 points', chance: 140, points: 10 },
+    { id: 'rembourse', name: 'Remboursé', chance: 140, points: 20 }, // comme le prix du ticket
+    { id: 'gratuit', name: 'Tour gratuit', chance: 80, free: 1 },
+    { id: 'p30', name: '30 points', chance: 80, points: 30 },
+    { id: 'p50', name: '50 points', chance: 50, points: 50 },
+    // Un article de la boutique qu'on n'a pas encore. Si on les a tous (ou le Pass) : « instead » points à la place
+    { id: 'badge', name: 'Badge surprise', chance: 30, kinds: ['badge'], instead: 50 },
+    { id: 'p100', name: '100 points', chance: 25, points: 100 },
+    { id: 'objet', name: 'Objet surprise', chance: 15, kinds: ['cadre', 'pseudo', 'bulle'], instead: 100 },
+    { id: 'jackpot', name: 'Jackpot 500', chance: 5, points: 500 },
+  ],
+  // Les parts du dessin, dans l'ordre (toutes de la même taille)
+  slices: ['rien', 'p5', 'badge', 'p30', 'rembourse', 'p100', 'rien', 'p10', 'objet', 'gratuit', 'p50', 'jackpot'],
+};
+// Le lot qui correspond à un nombre tiré entre 0 et 999
+export const prizeAt = (n) => WHEEL.prizes.find((p) => (n -= p.chance) < 0);
+
 // Le spam ne compte pas pour les points (le message part quand même). C'est du spam quand on a déjà envoyé
 // « max » messages, emojis ou images qui se ressemblent, parmi ses derniers messages dans la conversation.
 // Pour les GIF, c'est à la suite : le même GIF peut revenir plus tard, après un autre message.

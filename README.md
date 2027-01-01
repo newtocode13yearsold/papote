@@ -76,6 +76,11 @@ Et aussi :
   ceux qui les ont les gardent) et *Mes objets* (tout ce qu'on a acheté, pour le porter ou l'enlever).
   Le **Pass Boutique** coûte 10 000 points : après, tout est gratuit, même les objets de saison dont la vente est finie.
   Les règles, les articles, les prix et la date de fin de saison sont dans `public/boutique.js` ; leurs dessins, à la fin de `public/style.css`.
+- **Roue de la chance 🎡** : un ticket coûte 20 points, et la roue donne un lot au hasard : rien, des points (de 5 à 100),
+  le ticket remboursé, un tour gratuit, un badge ou un objet de la boutique qu'on n'a pas encore, ou le jackpot de 500 points.
+  Au plus 5 tickets par jour (minuit, heure de Paris), et la chance de chaque lot est affichée sous la roue.
+  C'est le serveur qui tire au sort, l'appli ne fait que tourner. En moyenne on perd un peu de points : la roue ne remplace pas les discussions.
+  Le prix, le maximum, les lots et leurs chances sont dans `public/boutique.js` (`WHEEL`).
 - **Inviter un ami** : le bouton sous la boutique donne un lien personnel (`/#invite=…`) pour quelqu'un qui n'a pas de compte.
   Le nouveau reçoit **20 points** à l'inscription et trouve la demande d'ami de celui qui l'invite (il l'accepte ou non).
   Celui qui invite gagne **100 points** quand le nouveau a envoyé 10 messages sur 2 jours différents (heure de Paris, sans le spam) :

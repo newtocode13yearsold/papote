@@ -3,7 +3,7 @@
 // comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
 import { api, newId } from './api.js';
 import { findDanger } from './safety.js';
-import { POINTS, INVITE, SPAM, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
+import { POINTS, INVITE, WHEEL, SPAM, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
 import { TEAM, partyYear } from './equipe.js';
 import { playParty } from './fete.js';
 
@@ -32,7 +32,8 @@ let nicks = {};         // uid -> surnom que je lui ai donné (moi seul le vois)
 let scheduled = [];     // mes messages programmés [{ id, chatId, text, at }]
 let invites = [];       // invitations dans des groupes [{ chatId, title, by, members }]
 let showArchived = false; // la liste des archivées est dépliée
-let shop = { points: 0, owned: [], worn: {} }; // mes points, mes achats, et ce que je porte
+const noShop = () => ({ points: 0, owned: [], worn: {}, wheel: { left: 0, free: 0 } });
+let shop = noShop(); // mes points, mes achats, ce que je porte, et mes tickets pour la roue
 let peopleWorn = new Map(); // uid -> ce que la personne porte { cadre, pseudo, bulle, badge }
 const serverNow = () => Date.now() + serverOffset;
 
@@ -167,6 +168,7 @@ function friendlyError(err) {
     empty: 'Le message est vide.',
     'already-bought': 'Tu l’as déjà acheté.',
     'not-enough-points': 'Tu n’as pas assez de points.',
+    'wheel-done': `Tu as acheté tes ${WHEEL.perDay} tickets du jour. Reviens demain !`,
     'season-over': 'La saison est finie : cet objet n’est plus en vente.',
   };
   return map[code] || 'Oups, une erreur est survenue. Réessaie.';
@@ -710,7 +712,7 @@ function cleanup() {
   endCall(null, { silent: true });
   invites = []; muted = []; blocks = []; walls = {}; stickers = []; gcalls = {};
   stars = []; archived = []; nicks = {}; scheduled = []; showArchived = false;
-  shop = { points: 0, owned: [], worn: {} }; peopleWorn = new Map();
+  shop = noShop(); peopleWorn = new Map();
   document.querySelectorAll('dialog[open]').forEach((d) => d.close());
   $('replyBar').hidden = true;
   $('peopleList').replaceChildren();
@@ -6130,13 +6132,16 @@ function pointsLabel(n) { return `${n.toLocaleString('fr-FR')} point${n > 1 ? 's
 function paintPoints() {
   $('shopPoints').textContent = pointsLabel(shop.points);
   $('shopBalance').textContent = pointsLabel(shop.points);
+  $('wheelBalance').textContent = pointsLabel(shop.points);
 }
 $('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max.message} messages ou images qui se ressemblent, plus de ${SPAM.max.emoji} messages avec seulement des emojis, ou plus de ${SPAM.max.gif} fois le même GIF à la suite. Tu gagnes aussi ${INVITE.points} points quand tu fais venir quelqu’un avec « Inviter un ami ». Les points ne s’achètent pas avec de l’argent.`;
 // Je viens de gagner des points avec un message
 function onPoints({ points, gain, chatId }) {
+  if (wheelHold) { wheelHold.points = points; return; } // la roue tourne : on ne montre rien avant la fin
   shop.points = points;
   paintPoints();
   if (shopDialog.open) paintShop();
+  if (wheelDialog.open) paintWheel();
   if (chatId !== openChatId) return;
   const up = mk('span', 'gain', `+${gain}`);
   $('sendForm').append(up);
@@ -6159,8 +6164,10 @@ function onSpam({ kind, chatId }) {
 $('spamOk').addEventListener('click', () => spamDialog.close());
 // Un achat, ou j'ai changé ce que je porte (sur cet appareil ou un autre)
 function onShop(s) {
+  if (wheelHold) { wheelHold.shop = s; wheelHold.points = null; return; } // la roue tourne : on ne montre rien avant la fin
   shop = s;
   paintPoints();
+  paintWheel();
   paintAvatar($('meAvatar'), me.username, me.uid);
   paintName($('meName'), me.username, { pseudo: shop.worn.pseudo }); // sans le badge : il prendrait la place du pseudo
   if (shopDialog.open) paintShop();
@@ -6320,6 +6327,156 @@ $('shopAct').addEventListener('click', async () => {
 $('shopBtn').addEventListener('click', openShop);
 $('shopClose').addEventListener('click', () => shopDialog.close());
 shopDialog.addEventListener('click', (e) => { if (e.target === shopDialog) shopDialog.close(); });
+
+// ---------- La roue de la chance ----------
+// Les lots et leurs chances sont dans boutique.js (WHEEL). Le serveur tire le lot, puis la roue tourne jusqu'à lui.
+const wheelDialog = $('wheelDialog');
+const WHEEL_MS = 5000;  // un tour de roue
+const SLICE = 360 / WHEEL.slices.length;
+let wheelTurn = 0;      // l'angle de la roue
+let wheelHold = null;   // pendant qu'elle tourne : mes nouveaux points, à montrer seulement à la fin
+let wheelEnd = null;    // pour l'arrêter tout de suite (on ferme la fenêtre)
+let wheelWon = null;    // l'article gagné, qu'on peut porter
+function drawWheel() {
+  const svg = (tag, attrs, text) => {
+    const e = document.createElementNS('http://www.w3.org/2000/svg', tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    if (text) e.textContent = text;
+    return e;
+  };
+  const at = (deg, r) => { const a = ((deg - 90) * Math.PI) / 180; return `${(Math.cos(a) * r).toFixed(2)} ${(Math.sin(a) * r).toFixed(2)}`; };
+  const parts = WHEEL.slices.map((id, i) => {
+    const mid = i * SLICE;
+    const g = svg('g', { class: `slice ${id === 'jackpot' ? 'gold' : i % 2 ? 'strong' : 'soft'}` });
+    g.append(
+      svg('path', { d: `M0 0L${at(mid - SLICE / 2, 96)}A96 96 0 0 1 ${at(mid + SLICE / 2, 96)}z` }),
+      svg('text', { x: 83, y: 0, transform: `rotate(${mid - 90})` }, WHEEL.prizes.find((p) => p.id === id).name.replace(' surprise', '')),
+    );
+    return g;
+  });
+  const pegs = WHEEL.slices.map((_, i) => {
+    const [cx, cy] = at((i + 0.5) * SLICE, 96).split(' ');
+    return svg('circle', { class: 'peg', cx, cy, r: 1.9 });
+  });
+  $('wheelDisc').replaceChildren(...parts, svg('circle', { class: 'rim', cx: 0, cy: 0, r: 96 }), ...pegs);
+
+  // Les chances, de la plus grande à la plus petite
+  $('wheelOdds').replaceChildren(...[...WHEEL.prizes].sort((a, b) => b.chance - a.chance).map((p) => {
+    const li = mk('li', '', p.name);
+    li.append(mk('b', '', `${(p.chance / 10).toLocaleString('fr-FR')} %`));
+    return li;
+  }));
+  const [badge, objet] = ['badge', 'objet'].map((id) => WHEEL.prizes.find((p) => p.id === id).instead);
+  $('wheelRules').textContent = `Sur la roue, les parts ont la même taille, mais pas la même chance : les vraies chances sont ici. `
+    + `En moyenne, un ticket rapporte un peu moins de points qu’il n’en coûte. Les badges et objets surprises viennent de la boutique, et tu ne les as pas encore. `
+    + `Si tu les as tous, ou si tu as le Pass, tu reçois ${badge} points pour un badge et ${objet} pour un objet.`;
+}
+function paintWheel(msg) {
+  const { left, free } = shop.wheel;
+  const spinning = !!wheelHold;
+  $('wheelBarInfo').textContent = free ? `${free} gratuit${free > 1 ? 's' : ''}` : '';
+  const short = !free && left > 0 && shop.points < WHEEL.price;
+  $('wheelSpin').textContent = spinning ? 'La roue tourne…' : free ? 'Lancer le tour gratuit' : `Acheter un ticket : ${pointsLabel(WHEEL.price)}`;
+  $('wheelSpin').disabled = spinning || short || (!free && !left);
+  $('wheelWear').hidden = spinning || !wheelWon || shop.worn[itemById(wheelWon).kind] === wheelWon;
+  $('wheelLeft').textContent = [
+    free ? `Tu as ${free} tour${free > 1 ? 's' : ''} gratuit${free > 1 ? 's' : ''}.` : '',
+    short ? `Il te manque ${pointsLabel(WHEEL.price - shop.points)}.` : '',
+    left ? `Encore ${left} ticket${left > 1 ? 's' : ''} à acheter aujourd’hui.` : 'Plus de ticket à acheter aujourd’hui. Reviens demain !',
+  ].filter(Boolean).join(' ');
+  if (msg != null) $('wheelMsg').textContent = msg;
+}
+async function openWheel() {
+  wheelWon = null;
+  paintWheel('Achète un ticket et tente ta chance.');
+  wheelDialog.showModal();
+  // Papote est peut-être ouvert depuis hier : le serveur sait combien de tickets il me reste
+  try {
+    const w = await api.call('wheel');
+    if (me && !wheelHold) { shop.wheel = w; paintWheel(); }
+  } catch (err) { console.error(err); }
+}
+function wheelText({ prize, points, item }) {
+  const p = WHEEL.prizes.find((x) => x.id === prize);
+  if (item) {
+    const it = itemById(item);
+    return `Tu gagnes ${{ cadre: 'le cadre', pseudo: 'le pseudo', bulle: 'la bulle', badge: 'le badge' }[it.kind]} ${it.name} !`;
+  }
+  if (p.kinds) return `${p.name}, mais tu les as déjà tous : tu gagnes ${pointsLabel(points)} à la place !`;
+  if (prize === 'rien') return 'Rien cette fois.';
+  if (prize === 'rembourse') return `Remboursé : tu récupères ${pointsLabel(points)}.`;
+  if (prize === 'gratuit') return 'Tu gagnes un tour gratuit !';
+  if (prize === 'jackpot') return `Jackpot ! Tu gagnes ${pointsLabel(points)} !`;
+  return `Tu gagnes ${pointsLabel(points)} !`;
+}
+// La roue s'arrête : on montre les points et les achats reçus pendant qu'elle tournait
+function releaseWheel() {
+  const hold = wheelHold;
+  wheelHold = null;
+  wheelEnd = null;
+  if (!me || !hold) return;
+  if (hold.shop) onShop(hold.shop);
+  if (hold.points != null) onPoints({ points: hold.points, gain: 0, chatId: null });
+}
+$('wheelSpin').addEventListener('click', async () => {
+  if (wheelHold) return;
+  const paid = !shop.wheel.free;
+  wheelHold = {};
+  wheelWon = null;
+  $('wheelBox').classList.remove('won');
+  paintWheel('');
+  let r;
+  try { r = await api.call('spin'); } catch (err) {
+    console.error(err);
+    releaseWheel();
+    if (me) paintWheel(friendlyError(err));
+    return;
+  }
+  if (!me) { wheelHold = null; return; } // déconnecté entre-temps
+  wheelHold.shop ||= r.shop;
+  if (paid) { shop.points -= WHEEL.price; paintPoints(); }
+
+  // Une part au hasard parmi celles de ce lot, et pas toujours pile au milieu
+  const same = WHEEL.slices.flatMap((id, i) => (id === r.prize ? [i] : []));
+  const slice = same[Math.floor(Math.random() * same.length)];
+  const stop = -slice * SLICE + (Math.random() - 0.5) * SLICE * 0.7;
+  wheelTurn += 360 * 6 + ((((stop - wheelTurn) % 360) + 360) % 360);
+  const calm = calmMode();
+  const disc = $('wheelDisc');
+  disc.style.transition = calm ? 'none' : `transform ${WHEEL_MS}ms cubic-bezier(.12, .7, .1, 1)`;
+  disc.style.transform = `rotate(${wheelTurn}deg)`;
+
+  const timer = setTimeout(() => wheelEnd?.(), calm ? 300 : WHEEL_MS + 150);
+  wheelEnd = () => {
+    clearTimeout(timer);
+    disc.style.transition = 'none';
+    releaseWheel();
+    if (!me) return;
+    const text = wheelText(r);
+    if (!wheelDialog.open) { toast(text); return; }
+    wheelWon = r.item;
+    $('wheelBox').classList.toggle('won', r.prize !== 'rien');
+    paintWheel(text);
+    $('wheelSpin').focus({ preventScroll: true }); // le bouton était bloqué : il avait perdu le focus
+    if (r.prize === 'jackpot' && !calm) {
+      const b = $('wheelBox').getBoundingClientRect();
+      playParty({ year: String(r.points), text: `Jackpot, ${me.username} !`, from: { x: b.left + b.width / 2, y: b.top + b.height / 2 }, into: wheelDialog });
+    }
+  };
+  if (!wheelDialog.open) wheelEnd(); // fermée avant la réponse du serveur
+});
+$('wheelWear').addEventListener('click', async () => {
+  const it = itemById(wheelWon);
+  $('wheelWear').disabled = true;
+  try { await api.call('wear', { item: it.id, on: true }); paintWheel(`Tu portes ${it.name}. Tes amis le voient déjà.`); }
+  catch (err) { console.error(err); paintWheel(friendlyError(err)); }
+  $('wheelWear').disabled = false;
+});
+$('wheelBtn').addEventListener('click', openWheel);
+$('wheelClose').addEventListener('click', () => wheelDialog.close());
+wheelDialog.addEventListener('click', (e) => { if (e.target === wheelDialog) wheelDialog.close(); });
+wheelDialog.addEventListener('close', () => wheelEnd?.());
+drawWheel();
 
 // ---------- Inviter un ami ----------
 // Mon lien personnel, et où en sont ceux qui l'ont suivi (les règles sont dans boutique.js : INVITE)

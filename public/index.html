@@ -153,6 +153,13 @@
         Boutique
         <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
+      <!-- La roue de la chance : un ticket contre des points -->
+      <button class="admin-bar shop-bar wheel-bar" id="wheelBtn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="13" r="9"/><circle cx="12" cy="13" r="2"/><path d="M12 4v7M12 15v7M3 13h7M14 13h7M10 1.5h4L12 5z"/></svg>
+        <span>Roue de la chance</span>
+        <b id="wheelBarInfo"></b>
+        <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
       <!-- Mon lien pour faire venir quelqu'un sur Papote, contre des points -->
       <button class="admin-bar shop-bar invite-bar" id="inviteBtn" type="button">
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
@@ -559,6 +566,33 @@
     <div class="shop-kinds" id="shopKinds"></div>
     <div class="shop-grid" id="shopGrid"></div>
     <p class="shop-rules" id="shopRules"></p>
+  </dialog>
+
+  <!-- La roue de la chance (les lots sont dans boutique.js, app.js la dessine) -->
+  <dialog id="wheelDialog" class="settings wheel" aria-labelledby="wheelTitle">
+    <header class="settings-head">
+      <h2 id="wheelTitle">Roue de la chance</h2>
+      <strong class="shop-balance"><svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg><span id="wheelBalance"></span></strong>
+      <button class="icon-btn" type="button" id="wheelClose" aria-label="Fermer">
+        <svg viewBox="0 0 24 24"><path d="M18 6L6 18M6 6l12 12"/></svg>
+      </button>
+    </header>
+    <div class="wheel-body">
+      <div class="wheel-box" id="wheelBox" aria-hidden="true">
+        <svg class="wheel-disc" id="wheelDisc" viewBox="-100 -100 200 200"></svg>
+        <svg class="wheel-pin" viewBox="0 0 30 36"><path d="M15 34L3 11a12 12 0 1 1 24 0z"/></svg>
+        <span class="wheel-hub"><svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg></span>
+      </div>
+      <p class="wheel-msg" id="wheelMsg" role="status"></p>
+      <div class="wheel-acts">
+        <button class="btn primary" type="button" id="wheelSpin"></button>
+        <button class="btn ghost" type="button" id="wheelWear" hidden>Porter</button>
+      </div>
+      <p class="wheel-left" id="wheelLeft"></p>
+      <h3>Tes chances à chaque tour</h3>
+      <ul class="wheel-odds" id="wheelOdds"></ul>
+      <p class="settings-note" id="wheelRules"></p>
+    </div>
   </dialog>
 
   <!-- Trop de messages qui se ressemblent : ils ne rapportent pas de points.
