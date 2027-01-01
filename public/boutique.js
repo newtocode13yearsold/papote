@@ -11,6 +11,15 @@ export const POINTS = {
   newYear: 50,     // offerts par Team Papote avec le message de bonne année (equipe.js)
 };
 
+// Le spam ne compte pas pour les points (le message part quand même). C'est du spam quand on a déjà envoyé
+// « max » messages, emojis ou images qui se ressemblent, parmi ses derniers messages dans la conversation.
+export const SPAM = {
+  max: 5,               // les 5 premiers comptent, pas les suivants
+  among: 10,            // on regarde ses 10 derniers messages...
+  within: 10 * 60_000,  // ... s'ils ont moins de 10 minutes
+  alike: 0.8,           // à partir de 80 % de ressemblance, deux textes sont « similaires »
+};
+
 // On porte un seul article de chaque sorte à la fois
 export const KINDS = [
   { id: 'cadre', name: 'Cadres' },

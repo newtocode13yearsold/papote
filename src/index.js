@@ -13,7 +13,8 @@ import {
   goodTz, newYear,
 } from './outils.js';
 import { proRoute } from './pro.js';
-import { POINTS, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
+import { spamKind } from './spam.js';
+import { POINTS, SPAM, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
 import { TEAM, wishText, welcomeText, partyTag } from '../public/equipe.js';
 export { Pro } from './pro.js';
 
@@ -111,6 +112,8 @@ const URGENT_REASONS = ['enfant', 'menace', 'auto-enfant', 'auto-detresse', 'aut
 // IMPORTANT : le serveur n'analyse JAMAIS le texte des messages privés et n'en envoie jamais à l'admin
 // tout seul (secret des correspondances). Les messages dangereux sont repérés sur l'appareil de la
 // personne qui les reçoit (public/safety.js), et c'est elle qui choisit de signaler ou non.
+// Une seule comparaison se fait ici : un nouveau message ressemble-t-il aux derniers de la même personne ?
+// (le spam ne rapporte pas de points : src/spam.js). Le résultat n'est ni gardé, ni montré à l'admin.
 
 // =====================================================================
 // Papote : le cerveau
@@ -902,10 +905,15 @@ export class Papote extends DurableObject {
 
   // ---------- Points et boutique (prix et règles : public/boutique.js) ----------
   // À appeler quand un message vient d'être enregistré : 1 point tous les 3 messages, et un bonus tous
-  // les 50 messages envoyés à un même ami. Seul dans un groupe, rien ne compte.
-  earnPoints(uid, chatId) {
+  // les 50 messages envoyés à un même ami. Seul dans un groupe, rien ne compte. Le spam non plus.
+  // row : le message (avec msgSelect)
+  earnPoints(uid, chatId, row) {
     const others = this.memberUids(chatId).filter((o) => o !== uid);
     if (!others.length) return;
+    const before = this.all(this.msgSelect('m.chat_id = ? AND m.seq < ? AND m.at > ? ORDER BY m.seq DESC LIMIT 100'), chatId, row.seq, row.at - SPAM.within)
+      .filter((m) => m.from_uid === uid && !m.deleted).slice(0, SPAM.among);
+    const spam = spamKind(row, before);
+    if (spam) { this.sendTo([uid], { t: 'spam', kind: spam, chatId }); return; }
     const { sent } = this.one('UPDATE users SET sent = sent + 1 WHERE uid = ? RETURNING sent', uid);
     let gain = sent % POINTS.every === 0 ? 1 : 0;
     if (!this.chatRow(chatId).is_group) {
@@ -2647,7 +2655,7 @@ const OPS = {
     const msg = this.msgById(mid);
     this.sendTo(members, { t: 'msg', chatId, msg });
     this.pushChat(chatId);
-    this.earnPoints(uid, chatId);
+    this.earnPoints(uid, chatId, row);
     this.notifyMessage(uid, c, members, isOnce ? '' : text, last, !!(b || g || st || pl || gm));
     return msg;
   },
@@ -2697,7 +2705,7 @@ const OPS = {
     const msg = this.msgById(mid);
     this.sendTo(members, { t: 'msg', chatId: to, msg });
     this.pushChat(to);
-    this.earnPoints(uid, to);
+    this.earnPoints(uid, to, row);
     this.notifyMessage(uid, c, members, r.text, '↪️ ' + last, !!(row.blob_id || row.gif || row.sticker || row.poll));
     return msg;
   },

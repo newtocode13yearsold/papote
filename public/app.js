@@ -3,7 +3,7 @@
 // comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
 import { api, newId } from './api.js';
 import { findDanger } from './safety.js';
-import { POINTS, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
+import { POINTS, SPAM, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
 import { TEAM, partyYear } from './equipe.js';
 import { playParty } from './fete.js';
 
@@ -452,6 +452,7 @@ function onServer(ev) {
     case 'archived': archived = ev.archived || []; renderLists(); break;
     case 'nicks': nicks = ev.nicks || {}; onNicks(); break;
     case 'points': onPoints(ev); break;
+    case 'spam': onSpam(ev); break;
     case 'shop': onShop(ev.shop); break;
     case 'scheduled': scheduled = ev.list || []; paintChatFlags(); refreshScheduleDialog(); break;
     case 'notice': if (ev.from !== me?.uid && ev.chatId === openChatId) toast(ev.text); break;
@@ -6097,7 +6098,7 @@ function paintPoints() {
   $('shopPoints').textContent = pointsLabel(shop.points);
   $('shopBalance').textContent = pointsLabel(shop.points);
 }
-$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Les points ne s’achètent pas avec de l’argent.`;
+$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max} messages, emojis ou images qui se ressemblent. Les points ne s’achètent pas avec de l’argent.`;
 // Je viens de gagner des points avec un message
 function onPoints({ points, gain, chatId }) {
   shop.points = points;
@@ -6108,6 +6109,20 @@ function onPoints({ points, gain, chatId }) {
   $('sendForm').append(up);
   setTimeout(() => up.remove(), 1200);
 }
+// J'envoie trop de messages qui se ressemblent : une page dit qu'ils ne comptent pas (une fois par minute au plus)
+const spamDialog = $('spamDialog');
+const SPAM_WHAT = {
+  message: 'messages qui se ressemblent', emoji: 'messages avec seulement des emojis',
+  image: 'images qui se ressemblent', file: 'fichiers qui se ressemblent',
+};
+let spamShownAt = 0;
+function onSpam({ kind, chatId }) {
+  if (chatId !== openChatId || document.hidden || spamDialog.open || Date.now() - spamShownAt < 60_000) return;
+  spamShownAt = Date.now();
+  $('spamText').textContent = `Tu as envoyé plus de ${SPAM.max} ${SPAM_WHAT[kind] || SPAM_WHAT.message}. Tout est bien parti, mais après les ${SPAM.max} premiers envois, ça ne rapporte plus de points.`;
+  spamDialog.showModal();
+}
+$('spamOk').addEventListener('click', () => spamDialog.close());
 // Un achat, ou j'ai changé ce que je porte (sur cet appareil ou un autre)
 function onShop(s) {
   shop = s;

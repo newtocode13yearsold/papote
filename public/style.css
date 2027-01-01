@@ -1240,6 +1240,12 @@ input[readonly] { opacity: .75; }
   .shop-grid { flex: none; overflow: visible; }
 }
 
+/* « Les spams ne comptent pas » */
+.settings.spam { padding: 26px 24px max(24px, env(safe-area-inset-bottom)); overflow-y: auto; }
+.spam h2 { margin: 0 0 12px; font-size: 22px; line-height: 1.25; text-wrap: balance; outline: none; }
+.spam p { margin: 0 0 10px; font-size: 15px; line-height: 1.5; }
+.spam .btn { margin-top: 12px; }
+
 /* Le pseudo et son badge : si c'est trop long, le pseudo se coupe mais le badge reste */
 .who { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; vertical-align: bottom; }
 .pseudo { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

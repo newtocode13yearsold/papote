@@ -548,6 +548,15 @@
     <p class="shop-rules" id="shopRules"></p>
   </dialog>
 
+  <!-- Trop de messages qui se ressemblent : ils ne rapportent pas de points.
+       (le titre prend le focus, pas le bouton : sinon la touche Entrée fermerait la page tout de suite) -->
+  <dialog id="spamDialog" class="settings spam" aria-labelledby="spamTitle" aria-describedby="spamText">
+    <h2 id="spamTitle" tabindex="-1" autofocus>Les spams ne comptent pas dans les points</h2>
+    <p id="spamText"></p>
+    <p>Écris autre chose, et tes messages compteront à nouveau.</p>
+    <button class="btn primary" type="button" id="spamOk">J’ai compris</button>
+  </dialog>
+
   <!-- Voir une photo en grand -->
   <dialog id="viewer" class="viewer" aria-label="Photo">
     <img id="viewerImg" alt="">
