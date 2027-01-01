@@ -6098,7 +6098,7 @@ function paintPoints() {
   $('shopPoints').textContent = pointsLabel(shop.points);
   $('shopBalance').textContent = pointsLabel(shop.points);
 }
-$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max} messages, emojis ou images qui se ressemblent. Les points ne s’achètent pas avec de l’argent.`;
+$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max.message} messages ou images qui se ressemblent, plus de ${SPAM.max.emoji} messages avec seulement des emojis, ou plus de ${SPAM.max.gif} fois le même GIF à la suite. Les points ne s’achètent pas avec de l’argent.`;
 // Je viens de gagner des points avec un message
 function onPoints({ points, gain, chatId }) {
   shop.points = points;
@@ -6113,13 +6113,14 @@ function onPoints({ points, gain, chatId }) {
 const spamDialog = $('spamDialog');
 const SPAM_WHAT = {
   message: 'messages qui se ressemblent', emoji: 'messages avec seulement des emojis',
-  image: 'images qui se ressemblent', file: 'fichiers qui se ressemblent',
+  image: 'images qui se ressemblent', file: 'fichiers qui se ressemblent', gif: 'fois le même GIF à la suite',
 };
 let spamShownAt = 0;
 function onSpam({ kind, chatId }) {
   if (chatId !== openChatId || document.hidden || spamDialog.open || Date.now() - spamShownAt < 60_000) return;
   spamShownAt = Date.now();
-  $('spamText').textContent = `Tu as envoyé plus de ${SPAM.max} ${SPAM_WHAT[kind] || SPAM_WHAT.message}. Tout est bien parti, mais après les ${SPAM.max} premiers envois, ça ne rapporte plus de points.`;
+  const max = SPAM.max[kind];
+  $('spamText').textContent = `Tu as envoyé plus de ${max} ${SPAM_WHAT[kind]}. Tout est bien parti, mais après les ${max} premiers envois, ça ne rapporte plus de points.`;
   spamDialog.showModal();
 }
 $('spamOk').addEventListener('click', () => spamDialog.close());

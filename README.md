@@ -66,8 +66,8 @@ Et aussi :
   et un cookie ne marche plus du tout après une déconnexion, un nouveau mot de passe ou un bannissement.
 - **Points et boutique 🛍️** : on gagne 1 point tous les 3 messages envoyés, et un bonus de 10 points tous les
   50 messages envoyés à un même ami. Pas de maximum par jour.
-  Le spam ne compte pas : au-delà de 5 messages, emojis ou images qui se ressemblent (parmi ses 10 derniers messages
-  dans la conversation, en 10 minutes), le message part mais ne rapporte rien, et une page le dit (`src/spam.js`).
+  Le spam ne compte pas : au-delà de 5 messages ou images qui se ressemblent, ou de 4 messages avec seulement des emojis
+  (parmi ses 10 derniers messages dans la conversation, en 10 minutes), ou de 2 fois le même GIF à la suite, le message part mais ne rapporte rien, et une page le dit (`src/spam.js`).
   Avec ses points, on achète un cadre de photo, une couleur de pseudo, un style de bulle ou un badge, que tous ses amis voient.
   Un article acheté reste à soi : on peut le porter ou l'enlever quand on veut. Les points ne s'achètent pas avec de l'argent.
   L'admin voit les points de chacun, et combien il en a dépensé, dans le tableau de bord admin → *Comptes*.

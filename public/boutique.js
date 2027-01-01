@@ -13,8 +13,9 @@ export const POINTS = {
 
 // Le spam ne compte pas pour les points (le message part quand même). C'est du spam quand on a déjà envoyé
 // « max » messages, emojis ou images qui se ressemblent, parmi ses derniers messages dans la conversation.
+// Pour les GIF, c'est à la suite : le même GIF peut revenir plus tard, après un autre message.
 export const SPAM = {
-  max: 5,               // les 5 premiers comptent, pas les suivants
+  max: { message: 5, emoji: 4, image: 5, file: 5, gif: 2 }, // ceux-là comptent, pas les suivants
   among: 10,            // on regarde ses 10 derniers messages...
   within: 10 * 60_000,  // ... s'ils ont moins de 10 minutes
   alike: 0.8,           // à partir de 80 % de ressemblance, deux textes sont « similaires »

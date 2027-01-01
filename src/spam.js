@@ -26,12 +26,18 @@ function likeness(a, b) {
   return (2 * same) / (a.length + b.length - 2);
 }
 
+// Le numéro d'un GIF chez GIPHY : le reste de son adresse change d'une recherche à l'autre
+function gifId(url) {
+  return new URL(url).pathname.split('/').at(-2) || url;
+}
+
 // Ce qu'on compare dans un message (une ligne de la base)
 function shapeOf(m) {
-  const same = m.gif || m.sticker; // le même GIF ou le même sticker
-  if (same) return { kind: 'image', same };
+  if (m.gif) return { kind: 'gif', same: gifId(JSON.parse(m.gif).url) };
+  if (m.sticker) return { kind: 'image', same: m.sticker };
   if (m.poll) return { kind: 'message', text: simplify(JSON.parse(m.poll).q) };
   if (m.blob_id) {
+    if (m.type === 'image/gif') return { kind: 'gif', same: `${m.w} ${m.h} ${m.size}` }; // un GIF envoyé depuis l'appareil
     if (m.kind === 'image' || m.type?.startsWith('image/')) return { kind: 'image', w: m.w, h: m.h, size: m.size };
     return { kind: 'file', same: `${m.type} ${m.size}` };
   }
@@ -48,9 +54,13 @@ function alike(a, b) {
   return a.w === b.w && a.h === b.h && Math.abs(a.size - b.size) <= 0.01 * Math.max(a.size, b.size);
 }
 
-// msg : le nouveau message ; before : les derniers de la même personne dans cette conversation.
-// Donne null si tout va bien, sinon la sorte de spam : 'message', 'emoji', 'image' ou 'file'
+// msg : le nouveau message ; before : les derniers de la même personne dans cette conversation (le plus récent d'abord).
+// Donne null si tout va bien, sinon la sorte de spam : 'message', 'emoji', 'image', 'gif' ou 'file'
 export function spamKind(msg, before) {
   const shape = shapeOf(msg);
-  return before.filter((m) => alike(shape, shapeOf(m))).length >= SPAM.max ? shape.kind : null;
+  const max = SPAM.max[shape.kind];
+  const same = before.map((m) => alike(shape, shapeOf(m)));
+  // Un GIF : seulement s'il est répété à la suite. Le reste : même avec d'autres messages entre les deux.
+  const spam = shape.kind === 'gif' ? same.length >= max && same.slice(0, max).every(Boolean) : same.filter(Boolean).length >= max;
+  return spam ? shape.kind : null;
 }
