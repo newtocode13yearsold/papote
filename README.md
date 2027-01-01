@@ -114,7 +114,7 @@ Les amis de Papote ne voient pas ce profil, et les messages des deux côtés ne 
 - **Sondages** : on choisit parmi des réponses, ou chacun écrit la sienne directement sur la carte (« Réponse libre »), une seule ou plusieurs.
 - **Tâches** : tableau « À faire / En cours / Fini », avec une personne, une date, une priorité et des étapes à cocher.
   On filtre par personne. Un message peut devenir une tâche. Le bouton **Répartir** partage les tâches sans personne
-  (et celles qu'on ajoute, une par ligne) entre les gens choisis, en donnant d'abord à ceux qui en ont le moins.
+  (et celles qu'on écrit sur place) à parts égales entre les gens choisis.
 - **Note partagée** dans chaque canal, **rappels**, recherche (Ctrl+K), page « Aujourd'hui »
   avec les réunions, les messages à lire, mes tâches, puis le calendrier de l'équipe sur 12 mois.
 - **Réunions** audio, vidéo et partage d'écran, à 8 maximum. On peut les **prévoir** (une fois, tous les jours de travail

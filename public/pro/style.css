@@ -614,14 +614,15 @@ button.d:is(.mine, .now):hover { filter: brightness(.93); }
 .due.late { color: var(--rouge); font-weight: 600; }
 .due.today { color: var(--encre); background: var(--surligne); padding: 0 5px; }
 .urgent { color: var(--rouge); font-weight: 700; }
-/* Répartir : l'équipe, avec ce que chacun a déjà, puis qui fait quoi */
-.sharers { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 14px; max-height: 190px; overflow: auto; }
-.sharers .line { cursor: pointer; padding: 6px 4px; }
-.sharers .badge:empty { display: none; }
-.sharelist { display: grid; }
-.sharelist .line > select { flex: none; width: 170px; }
-.sharelist .ib, .sharelist .gap { width: 30px; flex: none; }
-.sharelist:not(:has(.ib)) .gap { display: none; }
+/* Répartir : on touche les personnes, puis une ligne par tâche */
+.sharers { display: flex; flex-wrap: wrap; gap: 7px; max-height: 150px; overflow: auto; padding: 2px; }
+.pickwho { display: inline-flex; align-items: center; gap: 7px; max-width: 220px; min-height: 40px; padding: 4px 11px 4px 7px; border: 1px solid var(--bord); border-radius: 8px; background: var(--feuille); color: var(--gris); }
+.pickwho > span:not(.av) { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pickwho[aria-pressed=false] .av { opacity: .45; }
+.pickwho[aria-pressed=true] { border-color: var(--main); background: var(--pale); color: var(--encre); font-weight: 600; }
+.pickwho .badge:empty { display: none; }
+.sharelist .line { padding: 7px 0; }
+.sharelist .line > select { flex: none; width: 150px; }
 .sharebar { position: sticky; bottom: -20px; margin: 0 -20px -20px; padding: 12px 20px; background: var(--feuille); border-top: 1px solid var(--trait); }
 
 /* ---------- La note : une copie à grands carreaux ---------- */
@@ -703,7 +704,7 @@ textarea.note { width: 100%; height: calc(100% - 52px); min-height: 280px; paddi
   .frow small { grid-row: 2; }
   .two:not(.tight), .choices { grid-template-columns: 1fr; }
   .two.tight { gap: 12px 10px; }
-  .sharelist .line > select { width: 130px; }
+  .sharelist .line > select { width: 118px; }
   .sharebar { bottom: calc(-18px - env(safe-area-inset-bottom)); margin: 0 -16px calc(-18px - env(safe-area-inset-bottom)); padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
   input:not([type=checkbox], [type=radio]), textarea, select { font-size: 16px; }
   textarea.note { padding: 40px 14px 28px 52px; background-position: -34px 0, 0 0, 0 0; }
