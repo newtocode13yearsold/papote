@@ -76,6 +76,11 @@ Et aussi :
   ceux qui les ont les gardent) et *Mes objets* (tout ce qu'on a acheté, pour le porter ou l'enlever).
   Le **Pass Boutique** coûte 10 000 points : après, tout est gratuit, même les objets de saison dont la vente est finie.
   Les règles, les articles, les prix et la date de fin de saison sont dans `public/boutique.js` ; leurs dessins, à la fin de `public/style.css`.
+- **Inviter un ami** : le bouton sous la boutique donne un lien personnel (`/#invite=…`) pour quelqu'un qui n'a pas de compte.
+  Le nouveau reçoit **20 points** à l'inscription et trouve la demande d'ami de celui qui l'invite (il l'accepte ou non).
+  Celui qui invite gagne **100 points** quand le nouveau a envoyé 10 messages sur 2 jours différents (heure de Paris, sans le spam) :
+  Papote ne vérifie pas les emails, et c'est ce qui rend les faux comptes peu rentables. Au plus 5 invités récompensés par mois.
+  Le même bouton montre où en est chaque invité. Les règles sont dans `public/boutique.js` (`INVITE`).
 - **Team Papote 🎆** : le compte officiel, que tout le monde a dans ses conversations (seul à seul, jamais dans les groupes).
   Il souhaite la bienvenue aux nouveaux comptes, et la bonne année à chacun le 1er janvier, **à minuit pile chez lui**
   (son appareil dit son fuseau horaire ; si son horloge est fausse, on se fie à sa connexion internet ; et si on ne sait rien,

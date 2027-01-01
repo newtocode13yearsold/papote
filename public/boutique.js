@@ -11,6 +11,15 @@ export const POINTS = {
   newYear: 50,     // offerts par Team Papote avec le message de bonne année (equipe.js)
 };
 
+// Inviter quelqu'un qui n'a pas encore de compte, avec son lien personnel
+export const INVITE = {
+  points: 100,   // pour celui qui invite, quand son invité discute vraiment :
+  messages: 10,  // ... il a envoyé ce nombre de messages (sans compter le spam)
+  days: 2,       // ... sur ce nombre de jours différents
+  perMonth: 5,   // au plus ce nombre d'invités récompensés par mois
+  welcome: 20,   // pour le nouveau, dès son inscription
+};
+
 // Le spam ne compte pas pour les points (le message part quand même). C'est du spam quand on a déjà envoyé
 // « max » messages, emojis ou images qui se ressemblent, parmi ses derniers messages dans la conversation.
 // Pour les GIF, c'est à la suite : le même GIF peut revenir plus tard, après un autre message.

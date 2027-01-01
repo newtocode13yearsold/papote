@@ -3,7 +3,7 @@
 // comptes (email + mot de passe), puis une connexion en direct pour tout le reste.
 import { api, newId } from './api.js';
 import { findDanger } from './safety.js';
-import { POINTS, SPAM, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
+import { POINTS, INVITE, SPAM, KINDS, PASS, SEASON, ITEMS, itemById, priceFor, onSale } from './boutique.js';
 import { TEAM, partyYear } from './equipe.js';
 import { playParty } from './fete.js';
 
@@ -256,6 +256,7 @@ function showAuthForm(which) {
   document.querySelector('.tabs').hidden = which === 'forgot' || which === 'reset';
   setMsg($('authMsg'), '');
   $('authContest').hidden = true;
+  $('invitedBox').hidden = which !== 'signup' || !$('invitedTitle').textContent;
 }
 
 $('signupForm').addEventListener('submit', async (e) => {
@@ -276,7 +277,8 @@ $('signupForm').addEventListener('submit', async (e) => {
   btn.disabled = true;
   setMsg($('authMsg'), '');
   try {
-    await api.signup(email, username, password);
+    await api.signup(email, username, password, inviteCode());
+    forgetInvite();
     rememberEmail(email);
     f.password.value = '';
     startSession();
@@ -377,8 +379,35 @@ function checkResetLink() {
   return true;
 }
 
+// ---------- Lien d'invitation (#invite=...) ----------
+// Il reste dans l'adresse jusqu'à l'inscription : on peut recharger la page sans le perdre
+function inviteCode() { return location.hash.match(/^#invite=([A-Za-z0-9]{12})$/)?.[1] || null; }
+function forgetInvite() {
+  if (!inviteCode()) return;
+  history.replaceState(null, '', location.pathname);
+  $('invitedTitle').textContent = '';
+}
+async function showInvite() {
+  const code = inviteCode();
+  if (!code) return;
+  selectTab('signup');
+  let title, text;
+  try {
+    const { username } = await api.inviteInfo(code);
+    title = `${username} t’invite sur Papote !`;
+    text = `Crée ton compte : tu as ${pointsLabel(INVITE.welcome)} offerts, et sa demande d’ami t’attend. ${username} verra ton pseudo et combien de messages tu as envoyés au début, jamais ce que tu écris.`;
+  } catch (err) {
+    if (err.code !== 'not-found') return; // pas de réseau : le lien sert quand même à l'inscription
+    title = 'Ce lien d’invitation ne marche plus.';
+    text = 'Tu peux quand même créer ton compte.';
+  }
+  $('invitedTitle').textContent = title;
+  $('invitedText').textContent = text;
+  $('invitedBox').hidden = $('signupForm').hidden;
+}
+
 // Lien ouvert alors que Papote est déjà ouvert dans cet onglet
-window.addEventListener('hashchange', () => { if (/^#reset=[A-Za-z0-9]{32}$/.test(location.hash)) location.reload(); });
+window.addEventListener('hashchange', () => { if (inviteCode() || /^#reset=[A-Za-z0-9]{32}$/.test(location.hash)) location.reload(); });
 
 $('resetForm').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -419,7 +448,7 @@ async function boot() {
   show('loading');
   let who = 'unknown';
   try { who = await api.me(); } catch { /* pas de réseau : on essaie quand même de se connecter */ }
-  if (!who) { show('authScreen'); return; }
+  if (!who) { show('authScreen'); showInvite(); return; }
   startSession();
 }
 
@@ -552,6 +581,10 @@ function onReady(s) {
   if (hm) {
     history.replaceState(null, '', location.pathname);
     if (chats.some((c) => c.id === hm[1])) setTimeout(() => openChat(hm[1]));
+  }
+  if (inviteCode()) {
+    forgetInvite();
+    toast('Tu as déjà un compte : ce lien sert à en créer un.');
   }
   setOffline(false);
   renderLists();
@@ -6098,7 +6131,7 @@ function paintPoints() {
   $('shopPoints').textContent = pointsLabel(shop.points);
   $('shopBalance').textContent = pointsLabel(shop.points);
 }
-$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max.message} messages ou images qui se ressemblent, plus de ${SPAM.max.emoji} messages avec seulement des emojis, ou plus de ${SPAM.max.gif} fois le même GIF à la suite. Les points ne s’achètent pas avec de l’argent.`;
+$('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max.message} messages ou images qui se ressemblent, plus de ${SPAM.max.emoji} messages avec seulement des emojis, ou plus de ${SPAM.max.gif} fois le même GIF à la suite. Tu gagnes aussi ${INVITE.points} points quand tu fais venir quelqu’un avec « Inviter un ami ». Les points ne s’achètent pas avec de l’argent.`;
 // Je viens de gagner des points avec un message
 function onPoints({ points, gain, chatId }) {
   shop.points = points;
@@ -6287,6 +6320,64 @@ $('shopAct').addEventListener('click', async () => {
 $('shopBtn').addEventListener('click', openShop);
 $('shopClose').addEventListener('click', () => shopDialog.close());
 shopDialog.addEventListener('click', (e) => { if (e.target === shopDialog) shopDialog.close(); });
+
+// ---------- Inviter un ami ----------
+// Mon lien personnel, et où en sont ceux qui l'ont suivi (les règles sont dans boutique.js : INVITE)
+$('inviteGain').textContent = `+${pointsLabel(INVITE.points)}`;
+async function openInvitePage() {
+  let r;
+  try { r = await api.call('myInvites'); } catch (err) { toast(friendlyError(err)); return; }
+  const link = mk('input');
+  link.type = 'text';
+  link.readOnly = true;
+  link.value = `${location.origin}/#invite=${r.code}`;
+  link.setAttribute('aria-label', 'Ton lien d’invitation');
+  link.onfocus = () => link.select();
+  const copy = mk('button', 'btn primary small', 'Copier');
+  copy.type = 'button';
+  copy.onclick = async () => {
+    try { await navigator.clipboard.writeText(link.value); toast('Lien copié ✓'); }
+    catch { link.select(); toast('Sélectionné : copie-le avec Ctrl+C.'); }
+  };
+  const row = mk('div', 'inline-row invite-link');
+  row.append(link, copy);
+
+  const list = mk('ul', 'invited-list');
+  for (const p of r.list) {
+    const li = mk('li');
+    const info = mk('div', 'info');
+    const left = Math.max(0, INVITE.messages - p.n);
+    info.append(mk('strong', '', p.username), mk('small', '', p.paid ? 'discute sur Papote'
+      : p.done ? 'discute sur Papote, mais le maximum du mois était déjà atteint'
+        : !p.n ? 'inscrit, mais n’a pas encore écrit'
+        : left ? `${p.n} message${p.n > 1 ? 's' : ''} sur ${INVITE.messages}, jour ${p.days} sur ${INVITE.days}`
+        : 'a assez écrit : il manque un message un autre jour'));
+    li.append(info);
+    if (p.paid) li.append(mk('b', '', `+${p.paid}`));
+    list.append(li);
+  }
+
+  const close = mk('button', 'btn ghost', 'Fermer');
+  close.type = 'button';
+  close.onclick = () => groupDialog.close();
+  const foot = [close];
+  // Sur téléphone : le menu de partage (SMS, WhatsApp…)
+  if (navigator.share) {
+    const share = mk('button', 'btn primary', 'Partager');
+    share.type = 'button';
+    share.onclick = () => navigator.share({ title: 'Papote', text: 'Viens discuter avec moi sur Papote !', url: link.value }).catch(() => {});
+    foot.push(share);
+  }
+  openGroupDialog('Inviter un ami', [
+    mk('p', 'settings-note', `Envoie ce lien à quelqu’un qui n’a pas encore de compte. Il reçoit ${pointsLabel(INVITE.welcome)} en s’inscrivant. Toi, tu en gagnes ${INVITE.points} quand il a envoyé ${INVITE.messages} messages, sur ${INVITE.days} jours différents (le spam ne compte pas).`),
+    row,
+    mk('p', 'settings-note', 'Donne-le seulement à des gens que tu connais : il leur envoie aussi ta demande d’ami.'),
+    mk('h3', '', 'Tes invités'),
+    r.list.length ? list : mk('p', 'settings-note', 'Personne n’a encore utilisé ton lien.'),
+    mk('p', 'settings-note', `Ce mois-ci : ${r.paid} sur ${INVITE.perMonth} invités récompensés. Après, tu peux encore inviter, mais sans gagner de points.`),
+  ], foot);
+}
+$('inviteBtn').addEventListener('click', openInvitePage);
 
 // ---------- Raccourcis clavier (ordinateur) ----------
 function moveChat(step) {

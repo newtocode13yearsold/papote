@@ -51,6 +51,14 @@ export function newYear(tz, now) {
   return { year, at: midnight - tzOffset(tz, midnight) };
 }
 
+// Le numéro du jour, et le début du mois, à l'heure de là-bas
+export function dayOf(tz, now) { return Math.floor((now + tzOffset(tz, now)) / DAY); }
+export function monthStart(tz, now) {
+  const here = new Date(now + tzOffset(tz, now));
+  const first = Date.UTC(here.getUTCFullYear(), here.getUTCMonth(), 1);
+  return first - tzOffset(tz, first);
+}
+
 function concat(...parts) {
   const out = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
   let i = 0;

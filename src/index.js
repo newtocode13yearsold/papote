@@ -10,16 +10,17 @@ import { DurableObject } from 'cloudflare:workers';
 import {
   MIN, HOUR, DAY, ID_RE, MAX_UPLOAD, IMAGE_TYPES,
   enc, b64url, unb64url, randomId, cut, Refuse, must, pushSubOk, newVapid, readVapid, sendPush,
-  goodTz, newYear,
+  goodTz, newYear, dayOf, monthStart,
 } from './outils.js';
 import { proRoute } from './pro.js';
 import { spamKind } from './spam.js';
-import { POINTS, SPAM, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
-import { TEAM, wishText, welcomeText, partyTag } from '../public/equipe.js';
+import { POINTS, INVITE, SPAM, KINDS, PASS, itemById, priceFor, onSale } from '../public/boutique.js';
+import { TEAM, wishText, welcomeText, invitedText, partyTag } from '../public/equipe.js';
 export { Pro } from './pro.js';
 
 const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const INVITE_RE = /^[A-Za-z0-9]{12}$/;    // le code d'un lien d'invitation (#invite=...)
 const KEY_RE = /^[0-9a-f]{64}$/;          // le mot de passe, déjà "haché" par le navigateur
 const CHAT_RE = /^([A-Za-z0-9]{20}_[A-Za-z0-9]{20}|g_[A-Za-z0-9]{20})$/;
 const GROUP_MAX = 20;
@@ -288,6 +289,16 @@ export class Papote extends DurableObject {
     s.exec(`CREATE TABLE IF NOT EXISTS purchases (
       uid TEXT NOT NULL, item TEXT NOT NULL, price INTEGER NOT NULL, at INTEGER NOT NULL, PRIMARY KEY (uid, item)
     )`);
+    // Mon lien d'invitation, et qui est venu avec le lien de qui.
+    // n : messages de l'invité qui comptent ; days : sur combien de jours ; last_day : le dernier de ces jours ;
+    // done_at : il a assez discuté ; paid : les points donnés à celui qui l'a invité (0 : maximum du mois déjà atteint)
+    this.addColumn('users', 'invite_code', 'TEXT');
+    s.exec('CREATE UNIQUE INDEX IF NOT EXISTS users_invite ON users(invite_code) WHERE invite_code IS NOT NULL');
+    s.exec(`CREATE TABLE IF NOT EXISTS referrals (
+      uid TEXT PRIMARY KEY, by_uid TEXT NOT NULL, at INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0,
+      days INTEGER NOT NULL DEFAULT 0, last_day INTEGER NOT NULL DEFAULT 0, done_at INTEGER, paid INTEGER NOT NULL DEFAULT 0
+    )`);
+    s.exec('CREATE INDEX IF NOT EXISTS referrals_by ON referrals(by_uid)');
     this.addColumn('users', 'ban_reason', 'TEXT');
     // Comptes bannis par l'admin (ne peuvent plus se connecter)
     this.addColumn('users', 'banned_at', 'INTEGER');
@@ -553,6 +564,11 @@ export class Papote extends DurableObject {
         par_ami: this.all('SELECT f.username, t.n FROM talk t JOIN users f ON f.uid = t.other WHERE t.uid = ?', uid).map((x) => ({ ami: x.username, messages: x.n })),
       },
       achats_boutique: this.all('SELECT item, price, at FROM purchases WHERE uid = ? ORDER BY at', uid).map((x) => ({ article: x.item, prix: x.price, porte: Object.values(readWorn(u.worn)).includes(x.item), le: D(x.at) })),
+      invitations_sur_papote: {
+        mon_code: u.invite_code,
+        invite_par: this.all('SELECT by_uid, at FROM referrals WHERE uid = ?', uid).map((x) => ({ pseudo: name(x.by_uid), le: D(x.at) }))[0] || null,
+        mes_invites: this.all('SELECT uid, at, n, days, paid FROM referrals WHERE by_uid = ? ORDER BY at', uid).map((x) => ({ pseudo: name(x.uid), le: D(x.at), messages_comptes: x.n, jours: x.days, points_gagnes: x.paid })),
+      },
       reactions: this.all('SELECT msg_id AS message, emoji FROM reactions WHERE uid = ?', uid),
       votes: this.all('SELECT msg_id AS message, opt AS reponse FROM votes WHERE uid = ?', uid),
       messages_enregistres: this.all('SELECT msg_id, at FROM stars WHERE uid = ?', uid).map((x) => ({ message: x.msg_id, le: D(x.at) })),
@@ -693,6 +709,10 @@ export class Papote extends DurableObject {
     }
     this.sql.exec('DELETE FROM blocks WHERE uid = ? OR other = ?', uid, uid);
     this.sql.exec('DELETE FROM talk WHERE uid = ? OR other = ?', uid, uid);
+    // Un invité déjà récompensé reste compté, sans dire qui c'était : sinon, supprimer un faux compte
+    // permettrait de dépasser le maximum du mois
+    this.sql.exec('DELETE FROM referrals WHERE by_uid = ? OR (uid = ? AND paid = 0)', uid, uid);
+    this.sql.exec('UPDATE referrals SET uid = ? WHERE uid = ?', `supprime_${randomId(20)}`, uid);
     this.sql.exec('DELETE FROM users WHERE uid = ?', uid);
     this.sendAll({ t: 'personGone', uid });
     const store = (name) => this.env.BLOBS.getByName(name);
@@ -915,6 +935,7 @@ export class Papote extends DurableObject {
     const spam = spamKind(row, before);
     if (spam) { this.sendTo([uid], { t: 'spam', kind: spam, chatId }); return; }
     const { sent } = this.one('UPDATE users SET sent = sent + 1 WHERE uid = ? RETURNING sent', uid);
+    this.countReferral(uid);
     let gain = sent % POINTS.every === 0 ? 1 : 0;
     if (!this.chatRow(chatId).is_group) {
       const { n } = this.one('INSERT INTO talk (uid, other, n) VALUES (?, ?, 1) ON CONFLICT (uid, other) DO UPDATE SET n = n + 1 RETURNING n', uid, others[0]);
@@ -924,6 +945,53 @@ export class Papote extends DurableObject {
     this.sql.exec('UPDATE users SET points = points + ? WHERE uid = ?', gain, uid);
     this.sendTo([uid], { t: 'points', points: this.pointsOf(uid), gain, chatId });
   }
+
+  // ---------- Inviter quelqu'un sur Papote (règles : INVITE dans public/boutique.js) ----------
+  inviter(code) {
+    if (!INVITE_RE.test(String(code))) return null;
+    return this.one('SELECT uid, username FROM users WHERE invite_code = ? AND banned_at IS NULL', code);
+  }
+  // Le lien est ouvert : qui invite ? (celui qui a le lien ne voit que le pseudo)
+  inviteInfo({ code }) {
+    const by = this.inviter(code);
+    return by ? { username: by.username } : { error: 'not-found' };
+  }
+  // Un nouveau compte vient d'être créé avec le lien de « by » : ses points, et la demande d'ami déjà prête.
+  // Donne true si la demande d'ami est partie.
+  welcomeInvited(uid, by) {
+    this.sql.exec('INSERT INTO referrals (uid, by_uid, at) VALUES (?, ?, ?)', uid, by.uid, Date.now());
+    this.sql.exec('UPDATE users SET points = points + ? WHERE uid = ?', INVITE.welcome, uid);
+    try { OPS.request.call(this, by.uid, { to: uid }); return true; } catch (err) {
+      if (err instanceof Refuse) return false; // celui qui invite a été signalé, ou a fait trop de demandes
+      throw err;
+    }
+  }
+  // Un message qui compte vient d'être envoyé : si c'est un invité, on avance. Quand il a assez discuté,
+  // celui qui l'a invité gagne ses points, une seule fois.
+  // Les jours sont ceux de Paris pour tout le monde : changer l'heure de son appareil ne sert à rien.
+  countReferral(uid) {
+    const r = this.one('SELECT by_uid, n, days, last_day FROM referrals WHERE uid = ? AND done_at IS NULL', uid);
+    if (!r) return;
+    const now = Date.now();
+    const today = dayOf(HOME_TZ, now);
+    const n = r.n + 1;
+    const days = r.days + (r.last_day === today ? 0 : 1);
+    this.sql.exec('UPDATE referrals SET n = ?, days = ?, last_day = ? WHERE uid = ?', n, days, today, uid);
+    if (n < INVITE.messages || days < INVITE.days) return;
+    const ok = this.paidThisMonth(r.by_uid, now) < INVITE.perMonth
+      && !!this.one('SELECT 1 AS x FROM users WHERE uid = ? AND banned_at IS NULL', r.by_uid);
+    this.sql.exec('UPDATE referrals SET done_at = ?, paid = ? WHERE uid = ?', now, ok ? INVITE.points : 0, uid);
+    if (!ok) return;
+    this.sql.exec('UPDATE users SET points = points + ? WHERE uid = ?', INVITE.points, r.by_uid);
+    try {
+      this.sendTo([r.by_uid], { t: 'points', points: this.pointsOf(r.by_uid), gain: INVITE.points, chatId: '' }); // '' : pas gagnés dans une conversation
+      this.teamSay(r.by_uid, invitedText(this.one('SELECT username FROM users WHERE uid = ?', uid).username));
+    } catch (err) { console.error('invitation', err); } // le message de l'invité, lui, doit partir
+  }
+  paidThisMonth(uid, now) {
+    return this.one('SELECT COUNT(*) AS n FROM referrals WHERE by_uid = ? AND paid > 0 AND done_at >= ?', uid, monthStart(HOME_TZ, now)).n;
+  }
+
   pointsOf(uid) { return this.one('SELECT points FROM users WHERE uid = ?', uid)?.points || 0; }
   owns(uid, item) { return !!this.one('SELECT 1 AS x FROM purchases WHERE uid = ? AND item = ?', uid, item); }
   shopOf(uid) {
@@ -1159,7 +1227,7 @@ export class Papote extends DurableObject {
     return { token: `${body}.${sig}`, maxAge: SESSION_DAYS * 86400 };
   }
 
-  async signup({ email, username, key, rules, ip }) {
+  async signup({ email, username, key, rules, invite, ip }) {
     email = String(email || '').trim().toLowerCase();
     username = String(username || '').trim();
     if (rules !== true) return { error: 'rules' }; // il faut accepter les règles de Papote
@@ -1180,7 +1248,9 @@ export class Papote extends DurableObject {
       uid, email, username, username.toLowerCase(), salt, hash, Date.now(), Date.now(),
     );
     this.sendTo(this.adminUids(), { t: 'person', person: { uid, username, avatar: null } });
-    this.teamSay(uid, welcomeText(username));
+    const by = this.inviter(invite); // un lien qui ne marche plus n'empêche pas de s'inscrire
+    const asked = !!by && this.welcomeInvited(uid, by);
+    this.teamSay(uid, welcomeText(username, by?.username, asked));
     return { uid, username, ...(await this.newSession(uid)) };
   }
 
@@ -2744,6 +2814,25 @@ const OPS = {
     return { status };
   },
 
+  // Mon lien d'invitation (créé la première fois), et où en sont mes invités
+  myInvites(uid) {
+    let code = this.one('SELECT invite_code FROM users WHERE uid = ?', uid).invite_code;
+    if (!code) {
+      code = randomId(12);
+      this.sql.exec('UPDATE users SET invite_code = ? WHERE uid = ?', code, uid);
+    }
+    return {
+      code,
+      paid: this.paidThisMonth(uid, Date.now()),
+      // Sans ceux qui m'ont bloqué, ni les comptes supprimés
+      list: this.all(
+        `SELECT u.username, r.n, r.days, r.done_at IS NOT NULL AS done, r.paid FROM referrals r JOIN users u ON u.uid = r.uid
+         WHERE r.by_uid = ? AND u.banned_at IS NULL AND NOT EXISTS (SELECT 1 FROM blocks b WHERE b.uid = r.uid AND b.other = r.by_uid)
+         ORDER BY r.at DESC LIMIT 100`, uid,
+      ).map((r) => ({ ...r, done: !!r.done })),
+    };
+  },
+
   // 🛍️ Acheter un article de la boutique avec mes points (on le porte tout de suite). Avec le Pass, c'est gratuit.
   buy(uid, { item }) {
     const it = itemById(item);
@@ -3271,10 +3360,17 @@ async function route(request, env, url) {
   if ((path === '/api/signup' || path === '/api/login') && method === 'POST') {
     const body = await readJson(request);
     const r = path === '/api/signup'
-      ? await main.signup({ email: body.email, username: body.username, key: body.key, rules: body.rules, ip })
+      ? await main.signup({ email: body.email, username: body.username, key: body.key, rules: body.rules, invite: body.invite, ip })
       : await main.login({ email: body.email, key: body.key, ip });
     if (r.error) return json({ error: r.error, reason: r.reason }, r.error === 'too-many' ? 429 : 400);
     return json({ uid: r.uid, username: r.username }, 200, { 'Set-Cookie': cookieHeader(url, r.token, r.maxAge) });
+  }
+
+  // Un lien d'invitation est ouvert : qui invite ?
+  if (path === '/api/invite-info' && method === 'POST') {
+    const body = await readJson(request);
+    const r = await main.inviteInfo({ code: body.code });
+    return json(r, r.error ? 404 : 200);
   }
 
   // Se connecter avec un compte de l'ancienne version (Firebase)

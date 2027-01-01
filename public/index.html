@@ -38,6 +38,12 @@
       </div>
       <p class="tagline">Discute en direct avec tes amis.</p>
 
+      <!-- On arrive avec le lien d'un ami (#invite=...) -->
+      <div class="invited" id="invitedBox" hidden>
+        <strong id="invitedTitle"></strong>
+        <p id="invitedText"></p>
+      </div>
+
       <div class="tabs" role="tablist">
         <button class="tab active" data-tab="signup" role="tab" aria-selected="true">Créer un compte</button>
         <button class="tab" data-tab="login" role="tab" aria-selected="false">Se connecter</button>
@@ -145,6 +151,13 @@
         <svg class="coin" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="10.5"/><path d="M8 7.5h8A1.8 1.8 0 0 1 17.8 9.3v4A1.8 1.8 0 0 1 16 15.1h-3.6L9 17.9v-2.8H8a1.8 1.8 0 0 1-1.8-1.8v-4A1.8 1.8 0 0 1 8 7.5z"/></svg>
         <span id="shopPoints">0 point</span>
         Boutique
+        <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
+      </button>
+      <!-- Mon lien pour faire venir quelqu'un sur Papote, contre des points -->
+      <button class="admin-bar shop-bar invite-bar" id="inviteBtn" type="button">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+        <span>Inviter un ami</span>
+        <b id="inviteGain"></b>
         <svg class="admin-bar-go" viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg>
       </button>
       <a class="admin-bar" id="adminBtn" href="/admin.html" hidden>

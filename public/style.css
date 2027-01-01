@@ -1166,6 +1166,21 @@ input[readonly] { opacity: .75; }
 .coin path { fill: #fff8e1; }
 /* Mes points, en haut de la liste des discussions */
 .shop-bar { width: calc(100% - 32px); border: 1px solid var(--line); background: var(--panel-2); color: var(--text); text-align: left; }
+.invite-bar { margin-top: 8px; }
+.invite-bar b { color: var(--accent-text); font-variant-numeric: tabular-nums; }
+/* Sur l'écran d'inscription : qui m'invite */
+.invited { margin: 0 0 16px; padding: 12px 14px; border-radius: 12px; background: var(--accent-soft); line-height: 1.45; }
+.invited strong { color: var(--accent-text); overflow-wrap: anywhere; }
+.invited p { margin: 4px 0 0; font-size: 14px; }
+/* Mon lien, mes invités et où ils en sont */
+.invite-link { margin-bottom: 12px; }
+.invited-list { list-style: none; margin: 0 0 12px; padding: 0; }
+.invited-list li { display: flex; align-items: center; gap: 10px; padding: 8px 2px; }
+.invited-list li + li { border-top: 1px solid var(--line); }
+.invited-list .info { flex: 1; min-width: 0; }
+.invited-list strong { display: block; overflow: hidden; text-overflow: ellipsis; }
+.invited-list small { color: var(--muted); }
+.invited-list b { color: var(--ok); white-space: nowrap; }
 .shop-bar .coin { width: 22px; height: 22px; }
 .shop-bar span { font-variant-numeric: tabular-nums; }
 /* « +1 » qui monte au-dessus du bouton Envoyer */

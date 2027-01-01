@@ -161,8 +161,9 @@ export const api = {
     const data = await r.json();
     return data.uid ? data : null;
   },
-  async signup(email, username, password) {
-    return post('/api/signup', { email, username, rules: true, key: await passwordKey(email, password) });
+  // invite : le code du lien d'invitation qu'on a suivi (ou null)
+  async signup(email, username, password, invite = null) {
+    return post('/api/signup', { email, username, rules: true, invite, key: await passwordKey(email, password) });
   },
   async login(email, password) {
     return post('/api/login', { email, key: await passwordKey(email, password) });
@@ -187,6 +188,10 @@ export const api = {
   // Mot de passe oublié : le serveur envoie un lien par email
   async forgot(email) {
     return post('/api/forgot', { email });
+  },
+  // Un lien d'invitation -> { username } de celui qui invite
+  async inviteInfo(code) {
+    return post('/api/invite-info', { code });
   },
   // Le lien pour changer de mot de passe -> { email, username } du compte
   async resetInfo(token) {
