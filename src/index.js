@@ -22,6 +22,7 @@ const USERNAME_RE = /^[A-Za-z0-9_.]{3,20}$/;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const dice = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n; // un nombre au hasard, de 0 à n - 1
 const INVITE_RE = /^[A-Za-z0-9]{12}$/;    // le code d'un lien d'invitation (#invite=...)
+const SPENT_IGNORED = 10000;              // points dépensés à ne pas compter dans le total du panneau admin
 const KEY_RE = /^[0-9a-f]{64}$/;          // le mot de passe, déjà "haché" par le navigateur
 const CHAT_RE = /^([A-Za-z0-9]{20}_[A-Za-z0-9]{20}|g_[A-Za-z0-9]{20})$/;
 const GROUP_MAX = 20;
@@ -2350,7 +2351,8 @@ const OPS = {
         messagesToday: count('SELECT COALESCE(SUM(n), 0) AS n FROM tally WHERE hour > ?', Math.floor((now - DAY) / HOUR)),
         groups: count('SELECT COUNT(*) AS n FROM chats WHERE is_group = 1'),
         points: users.reduce((n, u) => n + u.points, 0),
-        spent: users.reduce((n, u) => n + u.spent, 0),
+        // Le total du tableau de bord, moins ce que l'admin a demandé de ne pas compter
+        spent: Math.max(0, users.reduce((n, u) => n + u.spent, 0) - SPENT_IGNORED),
         reports: this.pendingReports(),
         contacts: count('SELECT COUNT(*) AS n FROM contacts WHERE done_at IS NULL'),
         reportsDone: count('SELECT COUNT(DISTINCT msg_id) AS n FROM reports WHERE done = 1'),
