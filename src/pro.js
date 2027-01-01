@@ -27,6 +27,7 @@ const CHANNELS_MAX = 300;        // canaux par espace (sans compter les messages
 const MEET_SOON = 10 * MIN;      // on prévient avant une réunion prévue
 const LOGO_MAX = 300 * 1024;     // logo d'un espace (déjà réduit par le navigateur)
 const STEPS_MAX = 30;            // étapes dans une tâche
+const SHARE_MAX = 100;           // tâches réparties d'un coup
 const HUDDLE_MAX = 8;            // réunion : chacun envoie son image à chacun, au-delà ça rame
 const KEEP_EVIDENCE = 365 * DAY; // fichier d'un message signalé (pareil que Papote)
 const RANK = { member: 0, admin: 1, owner: 2 };
@@ -920,10 +921,27 @@ export class Pro extends DurableObject {
     }
     return o;
   }
-  tellAssignee(uid, t) {
+  // Ranger une nouvelle tâche (champs déjà vérifiés par taskFields), en haut de sa colonne
+  newTask(uid, spaceId, c, f, msgId = null) {
+    const id = randomId(20);
+    const state = f.state || 'todo';
+    const pos = (this.one('SELECT MIN(pos) AS p FROM tasks WHERE space_id = ?', spaceId)?.p ?? 0) - 1;
+    this.run('INSERT INTO tasks (id, space_id, channel_id, msg_id, title, details, steps, state, priority, assignee, due, created_by, created_at, done_at, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      id, spaceId, c?.id || null, msgId, f.title, f.details || '', f.steps || '[]', state, f.priority ?? 1, f.assignee || null, f.due || null, uid, Date.now(), state === 'done' ? Date.now() : null, pos);
+    return this.sendTask(id);
+  }
+  // Montrer une tâche, telle qu'elle est maintenant, à ceux qui peuvent la voir
+  sendTask(id) {
+    const t = this.one('SELECT * FROM tasks WHERE id = ?', id);
+    this.sendTo(this.taskAudience(t), { t: 'task', task: this.taskOut(t) });
+    return t;
+  }
+  // Prévenir la personne à qui on confie une ou plusieurs tâches : une seule notification pour toutes
+  tellAssignee(uid, ...tasks) {
+    const [t] = tasks;
     if (!t.assignee || t.assignee === uid) return;
-    this.addActivity(t.assignee, { spaceId: t.space_id, kind: 'task', actor: uid, taskId: t.id, channelId: t.channel_id, text: t.title });
-    this.notify([t.assignee], { title: `${this.nameOf(uid)} t’a confié une tâche`, body: t.title, tag: `t-${t.id}`, go: `s=${t.space_id}&v=tasks` });
+    for (const x of tasks) this.addActivity(x.assignee, { spaceId: x.space_id, kind: 'task', actor: uid, taskId: x.id, channelId: x.channel_id, text: x.title });
+    this.notify([t.assignee], { title: `${this.nameOf(uid)} t’a confié ${tasks.length > 1 ? `${tasks.length} tâches` : 'une tâche'}`, body: cut(tasks.map((x) => x.title).join(', '), 200), tag: `t-${t.id}`, go: `s=${t.space_id}&v=tasks` });
   }
 
   // ---------- Réunions prévues (elles s'annoncent dans leur canal, et ses membres les voient dans leur calendrier) ----------
@@ -1585,15 +1603,33 @@ const OPS = {
     must(!c || c.space_id === s.id, 'invalid');
     const f = this.taskFields({ title: '', ...task }, s.id, c?.id);
     const msg = msgId && c ? this.msg(uid, msgId).r : null;
-    const id = randomId(20);
-    const state = f.state || 'todo';
-    const pos = (this.one('SELECT MIN(pos) AS p FROM tasks WHERE space_id = ?', s.id)?.p ?? 0) - 1; // en haut de la colonne
-    this.run('INSERT INTO tasks (id, space_id, channel_id, msg_id, title, details, steps, state, priority, assignee, due, created_by, created_at, done_at, pos) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-      id, s.id, c?.id || null, msg && msg.channel_id === c.id ? msg.id : null, f.title, f.details || '', f.steps || '[]', state, f.priority ?? 1, f.assignee || null, f.due || null, uid, Date.now(), state === 'done' ? Date.now() : null, pos);
-    const t = this.one('SELECT * FROM tasks WHERE id = ?', id);
-    this.sendTo(this.taskAudience(t), { t: 'task', task: this.taskOut(t) });
+    const t = this.newTask(uid, s.id, c, f, msg && msg.channel_id === c.id ? msg.id : null);
     this.tellAssignee(uid, t);
     return this.taskOut(t);
+  },
+  // Répartir : confier d'un coup des tâches qui n'ont personne, et en créer de nouvelles
+  shareTasks(uid, { spaceId, channelId, give, add }) {
+    const s = this.space(uid, spaceId);
+    const c = channelId ? this.chan(uid, channelId) : null;
+    must(!c || c.space_id === s.id, 'invalid');
+    must(Array.isArray(give) && Array.isArray(add) && give.length + add.length > 0 && give.length + add.length <= SHARE_MAX, 'invalid');
+    // Tout est vérifié avant d'écrire : soit tout passe, soit rien ne change
+    const given = new Map();
+    let late = 0; // entre-temps, quelqu'un l'a prise, finie ou supprimée : on n'y touche pas
+    for (const g of give) {
+      const t = this.one('SELECT * FROM tasks WHERE id = ?', String(g?.taskId));
+      if (!t || t.assignee || t.state === 'done') { late++; continue; }
+      must(t.space_id === s.id && g.assignee, 'invalid');
+      this.task(uid, t.id); // ai-je le droit de la voir ?
+      given.set(t.id, this.taskFields({ assignee: g.assignee }, s.id, t.channel_id).assignee);
+    }
+    const fresh = add.map((a) => this.taskFields({ title: a?.title, assignee: a?.assignee || null }, s.id, c?.id));
+    for (const _ of fresh) must(this.hit(`task:${uid}`, 300, DAY), 'too-many');
+    const done = [];
+    for (const [id, who] of given) { this.run('UPDATE tasks SET assignee = ? WHERE id = ?', who, id); done.push(this.sendTask(id)); }
+    for (const f of fresh.reverse()) done.push(this.newTask(uid, s.id, c, f)); // la dernière d'abord : elles se rangent dans l'ordre écrit
+    for (const who of new Set(done.map((t) => t.assignee))) this.tellAssignee(uid, ...done.filter((t) => t.assignee === who));
+    return { given: done.filter((t) => t.assignee).length, late };
   },
   editTask(uid, { taskId, patch }) {
     const t = this.task(uid, taskId);

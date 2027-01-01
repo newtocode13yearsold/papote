@@ -3,7 +3,7 @@
 // - affiche les notifications et ouvre le bon canal au clic.
 const CACHE = 'papote-pro-v1';
 const SHELL = [
-  './', 'style.css', 'theme.js', 'app.js', 'etat.js', 'outils.js', 'texte.js', 'messages.js', 'vues.js', 'dialogues.js', 'reunion.js', 'agenda.js',
+  './', 'style.css', 'theme.js', 'app.js', 'etat.js', 'outils.js', 'texte.js', 'messages.js', 'vues.js', 'repartir.js', 'dialogues.js', 'reunion.js', 'agenda.js',
   '../api.js', 'manifest.webmanifest', 'icons/icon-192.png',
 ];
 

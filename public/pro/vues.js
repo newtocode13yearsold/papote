@@ -3,6 +3,7 @@ import { S, A, ask, did, chan, space, person, nameOf, avatar, canPost, chanLabel
 import { h, put, fill, icon, iconBtn, btn, hhmm, when, ago, dayName, dayStart, isoDay, toast, menu, pop, closePop, field, dialog, confirmBox, localClock, fileSize, plain, plural, minToTime } from './outils.js';
 import { renderMsg, fileCard, showImage, keyed } from './messages.js';
 import { flat } from './texte.js';
+import { shareDialog } from './repartir.js';
 import { meetsOf, meetNext, meetEnd, meetOpen, meetHours, meetRow, meetDialog, openMeet } from './agenda.js';
 
 const empty = (ic, title, text, action) => h('div', { class: 'empty' }, h('span', { class: 'fold' }, icon(ic)), h('strong', null, title), h('p', null, text), action || null);
@@ -67,7 +68,7 @@ export function tasksView(box, channelId = null) {
   // Toutes, les miennes, ou celles d'une personne (un clic sur sa photo)
   const who = h('div', { class: 'row wrap', role: 'group', 'aria-label': 'Quelles tâches' });
   const show = (uid) => { filter.who = uid; paint(); };
-  fill(box, h('div', { class: 'boardbar' }, channelId ? null : h('h1', { class: 'hide-s' }, 'Tâches'), who, btn([icon('plus'), h('span', { class: 'hide-s' }, 'Nouvelle tâche')], () => A.taskDialog({ channelId }), 'main small', { 'aria-label': 'Nouvelle tâche' })), h('div', { class: 'board' }, cols.map((c) => c.col)));
+  fill(box, h('div', { class: 'boardbar' }, channelId ? null : h('h1', { class: 'hide-s' }, 'Tâches'), who, btn([icon('people'), h('span', { class: 'hide-s' }, 'Répartir')], () => shareDialog(channelId), 'ghost small', { title: 'Répartir les tâches dans l’équipe', 'aria-label': 'Répartir les tâches' }), btn([icon('plus'), h('span', { class: 'hide-s' }, 'Nouvelle tâche')], () => A.taskDialog({ channelId }), 'main small', { 'aria-label': 'Nouvelle tâche' })), h('div', { class: 'board' }, cols.map((c) => c.col)));
   function paint() {
     const here = (S.tasks[spaceId] || []).filter((t) => !channelId || t.channelId === channelId);
     const folk = [...new Set([...here.filter((t) => t.state !== 'done').map((t) => t.assignee), filter.who])].filter((u) => u && u !== S.me.uid).sort((a, b) => nameOf(a).localeCompare(nameOf(b), 'fr')).slice(0, 12);
