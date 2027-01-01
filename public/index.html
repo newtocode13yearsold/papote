@@ -227,8 +227,33 @@
 
     <section class="chat" id="chat">
       <div class="chat-empty" id="chatEmpty">
-        <svg viewBox="0 0 24 24"><path d="M4 5h16a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-8l-5 4v-4H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z"/></svg>
-        <p>Choisis un ami pour commencer à discuter.</p>
+        <!-- L'accueil : ce que j'ai raté, qui est en ligne, et mon objectif dans la boutique -->
+        <div class="home">
+          <header class="home-me">
+            <span class="avatar big" id="homeAvatar"></span>
+            <div>
+              <h2><span id="homeHello"></span> <span id="homeName"></span></h2>
+              <p id="homeLead"></p>
+            </div>
+          </header>
+          <div class="home-alone" id="homeAlone" hidden>
+            <button class="btn primary" type="button" id="homeAdd">Ajouter un ami</button>
+            <button class="btn ghost" type="button" id="homeInvite">Inviter quelqu’un sur Papote</button>
+          </div>
+          <section id="homeMissedBox">
+            <h3>Ce que tu as raté</h3>
+            <ul class="home-missed" id="homeMissed"></ul>
+            <p class="home-more" id="homeMore" hidden></p>
+          </section>
+          <section id="homeOnlineBox">
+            <h3>En ligne maintenant</h3>
+            <ul class="home-friends" id="homeFriends"></ul>
+          </section>
+          <section>
+            <h3>Ton objectif</h3>
+            <div class="home-goal" id="homeGoal"></div>
+          </section>
+        </div>
       </div>
 
       <div class="chat-inner" id="chatInner" hidden>

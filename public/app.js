@@ -900,6 +900,122 @@ function renderLists() {
   try { if (total) navigator.setAppBadge?.(total)?.catch(() => {}); else navigator.clearAppBadge?.()?.catch(() => {}); } catch {}
 
   renderPeople();
+  paintHome();
+}
+
+// ---------- L'accueil, quand aucune conversation n'est ouverte ----------
+// Ce que j'ai raté (messages, demandes d'amis, invitations), qui est en ligne, et mon objectif dans la boutique.
+function paintHome() {
+  if (!me || openChatId) return;
+  const hour = new Date().getHours();
+  paintAvatar($('homeAvatar'), me.username, me.uid);
+  $('homeHello').textContent = hour >= 5 && hour < 18 ? 'Bonjour' : 'Bonsoir';
+  paintName($('homeName'), me.username, shop.worn);
+
+  // Comme le chiffre de l'onglet : sans les conversations archivées ou en silencieux
+  const active = chats.filter((c) => c.accepted && !isArchived(c.id));
+  const unread = active.filter((c) => isUnread(c) && !isMuted(c.id)).sort(byLast);
+  const asks = chats.filter((c) => !c.accepted && c.requestedBy !== me.uid);
+  const rows = [
+    ...asks.map((c) => homeRow((av) => paintChatAvatar(av, c), otherName(c), 'veut être ton ami', 'Voir', () => askAccept(c))),
+    ...invites.map((inv) => homeRow((av) => paintAvatar(av, inv.title), inv.title, `${inv.by} t’invite dans ce groupe`, 'Voir', () => openInvite(inv))),
+    ...unread.map((c) => {
+      const n = unreadCount(c);
+      const who = isGroup(c) && c.lastFrom ? `${userName(c.lastFrom)} : ` : '';
+      return homeRow((av) => paintChatAvatar(av, c), chatTitle(c), who + (c.lastText || ''), n ? (n > 99 ? '99+' : String(n)) : '', () => openChat(c.id));
+    }),
+  ];
+  const shown = rows.slice(0, 5);
+  $('homeMissedBox').hidden = !rows.length;
+  $('homeMissed').replaceChildren(...shown);
+  const more = rows.length - shown.length;
+  $('homeMore').hidden = !more;
+  $('homeMore').textContent = more ? `Et ${more} de plus dans la liste à gauche.` : '';
+
+  const alone = !asks.length && !active.some((c) => !isTeam(c));
+  $('homeAlone').hidden = !alone;
+  $('homeLead').textContent = rows.length ? 'Il y a du nouveau.'
+    : alone ? 'Ajoute un ami pour commencer à discuter.' : 'Tu as tout lu. Choisis un ami pour discuter.';
+
+  const live = active.filter((c) => !isGroup(c) && !isTeam(c) && isOnline(otherUid(c))).sort(byLast).slice(0, 10);
+  $('homeOnlineBox').hidden = !live.length;
+  $('homeFriends').replaceChildren(...live.map((c) => {
+    const btn = mk('button', 'home-friend');
+    btn.type = 'button';
+    btn.title = chatTitle(c);
+    const av = mk('span', 'avatar online');
+    paintChatAvatar(av, c);
+    av.setAttribute('aria-hidden', 'true');
+    btn.append(av, mk('span', 'home-name', chatTitle(c)));
+    btn.onclick = () => openChat(c.id);
+    const li = mk('li');
+    li.append(btn);
+    return li;
+  }));
+  paintGoal();
+}
+function homeRow(paint, name, text, tag, go) {
+  const btn = mk('button', 'home-row');
+  btn.type = 'button';
+  const av = mk('span', 'avatar');
+  paint(av);
+  av.setAttribute('aria-hidden', 'true');
+  const info = mk('span', 'info');
+  info.append(mk('strong', '', name), mk('small', '', text));
+  btn.append(av, info);
+  if (tag) btn.append(mk('b', tag === 'Voir' ? 'see' : 'dot count', tag));
+  btn.onclick = go;
+  const li = mk('li');
+  li.append(btn);
+  return li;
+}
+$('homeAdd').addEventListener('click', () => $('addForm').username.focus());
+$('homeInvite').addEventListener('click', () => openInvitePage());
+
+// ----- Mon objectif : l'article que je vise (choisi dans la boutique, gardé dans ce navigateur) -----
+const goalKey = () => `papote_goal_${me?.uid}`;
+function goalItem() {
+  const wanted = (it) => !!it && !shop.owned.includes(it.id) && onSale(it, false, serverNow());
+  let mine = null;
+  try { mine = itemById(localStorage.getItem(goalKey())); } catch {}
+  if (wanted(mine)) return mine;
+  // Rien de choisi : le prochain article que je ne peux pas encore acheter, sinon le Pass
+  const left = ITEMS.filter(wanted).sort((a, b) => a.price - b.price);
+  return left.find((it) => it.price > shop.points) || PASS;
+}
+function setGoal(it) {
+  try { localStorage.setItem(goalKey(), it.id); } catch {}
+  paintHome();
+}
+function paintGoal() {
+  const box = $('homeGoal');
+  const act = mk('button', 'btn ghost small');
+  act.type = 'button';
+  const info = mk('div', 'info');
+  if (hasPass()) { // tout est gratuit : plus besoin d'économiser
+    info.append(mk('strong', '', 'Tu as le Pass Boutique'), mk('small', '', 'Tous les objets sont gratuits pour toi.'));
+    act.textContent = 'Boutique';
+    act.onclick = openShop;
+    box.replaceChildren(info, act);
+    return;
+  }
+  const it = goalItem();
+  const missing = it.price - shop.points;
+  const bar = mk('div', 'goal-bar');
+  const fill = mk('i');
+  fill.style.width = `${Math.min(100, Math.max(0, (shop.points / it.price) * 100))}%`;
+  bar.append(fill);
+  const kind = KINDS.find((k) => k.id === it.kind)?.name.replace(/s$/, '');
+  info.append(
+    mk('strong', '', kind ? `${kind} ${it.name}` : it.name), bar,
+    mk('small', '', missing > 0
+      ? `${shop.points.toLocaleString('fr-FR')} sur ${pointsLabel(it.price)}, encore ${missing.toLocaleString('fr-FR')}`
+      : 'Tu as assez de points !'),
+  );
+  act.textContent = missing > 0 ? 'Changer' : 'L’acheter';
+  if (missing <= 0) act.className = 'btn primary small';
+  act.onclick = () => openShopAt(it);
+  box.replaceChildren(shopLook(it), info, act);
 }
 
 // ---------- Chercher quelqu'un par son pseudo ----------
@@ -6132,6 +6248,7 @@ function pointsLabel(n) { return `${n.toLocaleString('fr-FR')} point${n > 1 ? 's
 function paintPoints() {
   $('shopPoints').textContent = pointsLabel(shop.points);
   $('shopBalance').textContent = pointsLabel(shop.points);
+  paintHome();
   $('wheelBalance').textContent = pointsLabel(shop.points);
 }
 $('shopRules').textContent = `Tu gagnes 1 point tous les ${POINTS.every} messages envoyés, et un bonus de ${POINTS.bonus} points tous les ${POINTS.bonusEvery} messages envoyés à un même ami. Le spam ne compte pas : plus de ${SPAM.max.message} messages ou images qui se ressemblent, plus de ${SPAM.max.emoji} messages avec seulement des emojis, ou plus de ${SPAM.max.gif} fois le même GIF à la suite. Tu gagnes aussi ${INVITE.points} points quand tu fais venir quelqu’un avec « Inviter un ami ». Les points ne s’achètent pas avec de l’argent.`;
@@ -6185,6 +6302,15 @@ function openShop() {
   paintShop();
   shopDialog.showModal();
   $('shopGrid').scrollTop = 0;
+}
+// La boutique, ouverte directement sur un article
+function openShopAt(it) {
+  shopTab = it.season ? 'saison' : 'boutique';
+  if (!it.season && KINDS.some((k) => k.id === it.kind)) shopKind = it.kind;
+  openShop();
+  shopPick = it.id;
+  paintStage();
+  $('shopGrid').querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest' });
 }
 function paintShop() {
   paintShopTabs($('shopTabs'), SHOP_TABS, shopTab, (id) => { shopTab = id; });
@@ -6253,18 +6379,23 @@ function passTile() {
   b.onclick = () => { shopPick = PASS.id; paintStage(); };
   return b;
 }
-// Un article : son dessin, son nom, et son prix (ou « À toi », « Porté »)
-function shopTile(it) {
-  const b = mk('button', 'shop-item');
-  b.type = 'button';
-  b.dataset.item = it.id;
+// Le dessin d'un article : moi avec, ou ma bulle, ou l'emoji
+function shopLook(it) {
   const worn = { [it.kind]: it.id };
   const look = mk('span', 'shop-look');
   if (it.kind === 'cadre') { const av = mk('span', 'avatar'); paintAvatar(av, me.username, me.uid, worn); look.append(av); }
   if (it.kind === 'pseudo') { const n = mk('strong'); paintName(n, me.username, worn); look.append(n); }
   if (it.kind === 'bulle') { const bub = mk('span', 'bubble', 'Salut !'); bub.dataset.bulle = it.id; look.append(bub); }
   if (it.kind === 'badge') look.append(badgeEl('shop-emoji', it));
-  b.append(look, mk('span', 'shop-label', it.name), shopState(it));
+  if (it.id === PASS.id) look.append(mk('span', 'shop-emoji', '🎟️'));
+  return look;
+}
+// Un article : son dessin, son nom, et son prix (ou « À toi », « Porté »)
+function shopTile(it) {
+  const b = mk('button', 'shop-item');
+  b.type = 'button';
+  b.dataset.item = it.id;
+  b.append(shopLook(it), mk('span', 'shop-label', it.name), shopState(it));
   b.onclick = () => { shopPick = it.id; paintStage(); };
   return b;
 }
@@ -6305,7 +6436,15 @@ function paintStage(msg = '') {
     : !price ? `${it.name} : gratuit avec ton Pass.`
       : missing > 0 ? `Il te manque ${pointsLabel(missing)}.` : `${it.name} : ${pointsLabel(price)}.`);
   act.textContent = !owned ? (price ? 'Acheter' : 'Prendre') : shop.worn[it.kind] === it.id ? 'Enlever' : 'Porter';
-  if (!owned && missing > 0) act.disabled = true;
+  if (!owned && missing > 0) {
+    act.disabled = true;
+    // Trop cher pour l'instant : on peut en faire son objectif (l'accueil ne se voit que sur grand écran)
+    if (matchMedia('(min-width: 761px)').matches) {
+      const aimed = goalItem().id === it.id;
+      act.textContent = aimed ? 'Ton objectif' : 'En faire mon objectif';
+      act.disabled = aimed;
+    }
+  }
 }
 $('shopAct').addEventListener('click', async () => {
   const it = itemById(shopPick);
@@ -6313,6 +6452,11 @@ $('shopAct').addEventListener('click', async () => {
   const owned = shop.owned.includes(it.id);
   const on = shop.worn[it.kind] !== it.id;
   $('shopAct').disabled = true;
+  if (!owned && priceFor(it, hasPass()) > shop.points) {
+    setGoal(it);
+    paintStage(`${it.name} est ton objectif. Tu le verras sur l’écran d’accueil.`);
+    return;
+  }
   try {
     // Le serveur répond avec mes nouveaux points et achats : onShop() a déjà tout remis à jour
     if (owned) await api.call('wear', { item: it.id, on });

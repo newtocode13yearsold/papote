@@ -94,6 +94,9 @@ Et aussi :
   À la première ouverture du message, un feu d'artifice écrit l'année ; un bouton permet de le revoir.
   Personne ne peut lui répondre, le bloquer ou se connecter avec ce compte, et il ne compte pas dans les chiffres de l'admin.
   Les textes sont dans `public/equipe.js`, l'animation dans `public/fete.js`.
+- **Accueil** : sur ordinateur, quand aucune conversation n'est ouverte, on voit ce qu'on a raté (messages pas lus,
+  demandes d'amis, invitations), qui est en ligne, et son **objectif** : un article de la boutique avec les points qui manquent.
+  On choisit son objectif dans la boutique (bouton « En faire mon objectif » sur un article trop cher) ; il est gardé dans le navigateur.
 - **Raccourcis clavier** (touche `?`) : Ctrl+K pour chercher un ami, Alt+↑/↓ pour changer de conversation,
   ↑ pour modifier ton dernier message.
 
