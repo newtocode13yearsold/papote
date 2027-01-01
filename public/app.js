@@ -653,7 +653,7 @@ function onMsg(chatId, m, update = false) {
     renderMessages(next);
   } else if (!update) {
     renderMessages([...currentMsgs, m]);
-    if (partyYear(m)) startParty(m);
+    if (partyYear(m)) openParty(m);
   } else {
     return;
   }
@@ -1148,7 +1148,7 @@ async function loadMessages(chatId) {
     renderMessages([...msgs, ...sending]);
     markRead(chatId);
     markSeen(chatId);
-    if (party) startParty(party);
+    if (party) openParty(party);
   } catch (err) {
     console.error(err);
     if (openChatId === chatId && err.code !== 'logged-out') toast('Impossible de charger les messages.');
@@ -1602,6 +1602,16 @@ function partyCard(m) {
   if (m.text.includes('🎁')) button('Ouvrir la boutique', openShop);
   if (!calmMode()) button('Revoir le feu d’artifice', () => startParty(m));
   return box;
+}
+// La première fois : on montre le message depuis son début (sur un petit écran, il est plus haut que la conversation)
+function openParty(m) {
+  const box = $('messages');
+  const b = box.querySelector(`.bubble[data-id="${m.id}"]`);
+  if (b) {
+    stickToBottom = false;
+    box.scrollTop += b.getBoundingClientRect().top - box.getBoundingClientRect().top - 10;
+  }
+  startParty(m);
 }
 // L'animation part du message. Pas pendant un appel, ni si les animations sont coupées.
 function startParty(m) {
